@@ -1,0 +1,56 @@
+# Maintainer: BarskuyAurelian <BarskuyAurelian@users.noreply.github.com>
+#
+# Arch Linux package for SKUYCODE. Run from this directory:
+#
+#   cd packaging/arch
+#   makepkg -si
+#
+# or build without installing with `makepkg -f`. The package wraps the official GitHub release
+# tarball, which ships the desktop binary and the bundled OpenCode CLI 2.6.3.
+#
+# Optional runtime tools (install with pacman or an AUR helper):
+#   cloudflare-warp-bin   Cloudflare WARP backend for the Egress router (AUR; `yay -S cloudflare-warp-bin`)
+#   tor                   Tor backend (SOCKS 9050 + control port rotation)
+#   wireguard-tools       WireGuard backend (`wg-quick`)
+#   polkit                graphical/sudo elevation prompts for WARP repair and WireGuard tunnels
+#   xdg-utils             opening sign-in links in the default browser
+
+pkgname=skuycode
+pkgver=0.8.0
+pkgrel=1
+pkgdesc='Desktop client for OpenCode with Egress IP rotation, usage reset and /jailbreak profiles'
+arch=('x86_64')
+url='https://github.com/BarskuyAurelian/SKUYCODE'
+license=('MIT')
+depends=(
+  'glibc'
+  'fontconfig'
+  'libxkbcommon'
+  'wayland'
+  'libx11'
+  'dbus'
+  'hicolor-icon-theme'
+  'desktop-file-utils'
+)
+optdepends=(
+  'cloudflare-warp-bin: Cloudflare WARP backend for the Egress router'
+  'tor: Tor backend for the Egress router'
+  'wireguard-tools: WireGuard backend for the Egress router'
+  'polkit: pkexec prompts to restart warp-svc and start WireGuard tunnels'
+  'xdg-utils: open sign-in links in the default browser'
+)
+provides=('skuycode')
+conflicts=('skuycode-bin' 'skuycode-git')
+options=('!strip' '!debug')
+source=("skuycode-${pkgver}.tar.zst::${url}/releases/download/v${pkgver}/SKUYCODE-${pkgver}-linux-x64.tar.zst")
+# SHA-256 of SKUYCODE-0.8.0-linux-x64.tar.zst, matching SHA256SUMS on the v0.8.0 release.
+sha256sums=('2612c5ef299f94bef0a530e99562a49dce14f3f701b8f1d71589a0bcf6259761')
+
+package() {
+  # The release tarball holds `bin/` and `share/` at its root (an XDG prefix for ~/.local, or the
+  # contents of /usr when installed as a package): bin/skuycode, share/opencode-rune/opencode-cli,
+  # the desktop entry, hicolor icons and licenses.
+  install -d "$pkgdir/usr"
+  cp -a "$srcdir/bin" "$srcdir/share" "$pkgdir/usr/"
+  chmod 0755 "$pkgdir/usr/bin/skuycode" "$pkgdir/usr/share/opencode-rune/opencode-cli"
+}

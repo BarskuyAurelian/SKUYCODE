@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+<title>SKUYCODE</title>
+<defs>
+<linearGradient id="bg" x2=".4" y2="1"><stop stop-color="#262d40"/><stop offset="1" stop-color="#0b0e16"/></linearGradient>
+<linearGradient id="ice" x2=".25" y2="1"><stop stop-color="#ffffff"/><stop offset="1" stop-color="#90e0ff"/></linearGradient>
+<linearGradient id="edge" x2=".25" y2="1"><stop stop-color="#76aeff"/><stop offset="1" stop-color="#485cd4"/></linearGradient>
+<linearGradient id="ember" x2=".5" y2="1"><stop stop-color="#ffd694"/><stop offset="1" stop-color="#f2621e"/></linearGradient>
+</defs>
+<rect x="7" y="7" width="498" height="498" rx="124" fill="url(#bg)" stroke="#8296b9" stroke-opacity=".4" stroke-width="4"/>
+<polygon points="186,126 356,126 336,184 186,184" fill="url(#edge)"/>
+<polygon points="284,282 344,304 316,386 136,386 156,328 268,328" fill="url(#edge)"/>
+<polygon points="186,126 248,126 224,198 364,246 344,304 152,238" fill="url(#ice)"/>
+<polygon points="136,328 198,328 178,386 116,386" fill="url(#ice)"/>
+<path d="M406 64 C406 94 418 106 448 106 C418 106 406 118 406 148 C406 118 394 106 364 106 C394 106 406 94 406 64 Z" fill="url(#ember)"/>
+</svg>

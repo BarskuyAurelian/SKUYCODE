@@ -1,0 +1,163 @@
+<p align="center">
+  <img src="skuycode/mark.svg" width="96" height="96" alt="SKUYCODE logo" />
+</p>
+
+<h1 align="center">SKUYCODE</h1>
+
+<p align="center">
+  Native AI coding agent desktop client for Windows and Linux — fast, self-updating, and built with Rust + Rune.
+</p>
+
+<p align="center">
+  <a href="https://github.com/BarskuyAurelian/SKUYCODE/releases/latest"><strong>Download Latest Release</strong></a>
+  ·
+  <a href="#features">Features</a>
+  ·
+  <a href="#installation">Installation</a>
+  ·
+  <a href="#build-from-source">Build from Source</a>
+</p>
+
+---
+
+## Overview
+
+**SKUYCODE** is a native desktop client powered by Rust, the Rune GPU UI framework, and the bundled OpenCode v2 service (`opencode-cli`). It provides a fast coding workspace with integrated file browsing, diffs, terminal, browser pane, connectors, custom task guides, egress routing, and automatic GitHub Releases updates.
+
+Maintained by **BarskuyAurelian** — [github.com/BarskuyAurelian/SKUYCODE](https://github.com/BarskuyAurelian/SKUYCODE).
+
+---
+
+## Features
+
+### Workspace & Coding Agent
+- **Native GPU UI** — smooth, low-memory Rust desktop interface (`opencode-desktop`) built on Rune with dark and light themes.
+- **Bundled OpenCode v2 Engine** — runs an isolated local engine instance (`opencode-cli 2.6.3`) for tool execution, file edits, permissions, diffs, and session history without interfering with other OpenCode apps.
+- **Integrated Tools** — file explorer, side-by-side diffs/review, integrated terminal, session search, tabs, and command palette.
+- **Starter Shelf & Task Guides** — quick-start prompts (`Explore project`, `Review changes`, `Run checks`) plus reusable one-task skills and per-window profiles (`SKUYCODE.profile.md`).
+- **Built-in Browser Pane** — inspect live web apps, capture screenshots, and let the agent test workflows directly inside Windows sessions (`Ctrl+Alt+B`).
+- **Connectors (`SKUYCODE Connect`)** — optional local helper (`SKUYCODE Connect.exe`) for read-only GitHub, Gmail, Google Drive, Google Calendar, and third-party MCP integrations with DPAPI credential protection on Windows.
+
+### Automatic Updates
+- **In-App GitHub Releases Updater** — SKUYCODE automatically checks `https://github.com/BarskuyAurelian/SKUYCODE/releases/latest` shortly after launch and every 6 hours.
+- **One-Click Update Modal** — when a newer release (`v0.8.1`, `v0.9.0`, etc.) is published, a compact modal appears with release notes and an **Update SKUYCODE** button.
+- **Verified Silent Upgrade** — downloads `SKUYCODE-Setup-<version>.exe` with live progress, verifies its SHA-256 checksum when listed in the release notes, upgrades in place, and restarts SKUYCODE automatically.
+- **Manual Check Anytime** — run **Check for SKUYCODE updates** from the Command Palette or click **Check updates** in the Egress dialog footer.
+
+### Egress Routing & Connectivity
+- **Multi-Backend Egress Router** — route the bundled engine's traffic through **Cloudflare WARP** (local proxy `127.0.0.1:40000`), a custom **HTTP(S) / SOCKS5 proxy** (via the zero-dependency `crates/skuycode-egress` loopback bridge), **Tor** (SOCKS + ControlPort rotation), or **WireGuard** (full-tunnel `.conf`).
+- **Route Health Watchdog & Diagnostics** — checks active route reachability continuously, verifies tunnels with a real Cloudflare trace probe, and offers redacted one-click diagnostics copy.
+- **Usage Reset Worker** — built-in recovery worker for rotatable backends (WARP / Tor) with backoff, cooldown tracking, and automatic session resume.
+
+### Prompt Profiles (`/jailbreak`)
+- Runtime prompt library supporting automatic model mapping and manual per-model overrides.
+- Prompts are fetched on demand from upstream and cached locally under `<data>/jailbreaks/prompts/`.
+- Commands: `/jailbreak`, `/jailbreak on|off`, `/jailbreak auto [all]`, `/jailbreak sync`, `/jailbreak status`.
+
+---
+
+## Installation
+
+### Windows x64 (Recommended)
+1. Download **`SKUYCODE-Setup-0.8.0.exe`** from the [Releases page](https://github.com/BarskuyAurelian/SKUYCODE/releases/latest).
+2. Run the installer and follow the prompts (no administrator rights required; installs to `%LOCALAPPDATA%\Programs\SKUYCODE`).
+3. Launch **SKUYCODE** from the Start menu or Desktop shortcut.
+
+### Portable Install (Windows x64)
+If using a portable package, extract the entire folder and run `Install.bat` to copy files to `%LOCALAPPDATA%\Programs\SKUYCODE`, clear download marks, and create shortcuts.
+
+### Linux (x64 / arm64)
+Linux packages (`.tar.zst`, `.deb`, `.rpm`, `.AppImage`) can be built with `Build-SKUYCODE-Linux.sh` or downloaded from tagged GitHub releases when published.
+
+```bash
+# Example: extract portable XDG tarball
+tar -I zstd -xf SKUYCODE-0.8.0-linux-x64.tar.zst -C ~/.local
+~/.local/bin/skuycode
+```
+
+Arch Linux users can build/install using [`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD):
+
+```bash
+cd packaging/arch
+makepkg -si
+```
+
+---
+
+## Setup & Configuration
+
+| Item | Windows Path |
+| --- | --- |
+| App Install | `%LOCALAPPDATA%\Programs\SKUYCODE\SKUYCODE.exe` |
+| App Data & Database | `%APPDATA%\skuycode\` |
+| Egress Config | `%APPDATA%\skuycode\egress.json` |
+| Connectors Credentials | `%LOCALAPPDATA%\SKUYCODE\Connect\` |
+| Desktop Logs | `%LOCALAPPDATA%\skuycode\Logs\` |
+| Custom Instructions | `SKUYCODE.profile.md` (next to `SKUYCODE.exe`, UTF-8, ≤ 16 KiB) |
+
+---
+
+## Build from Source
+
+### Prerequisites (Windows x64)
+- [Rust](https://rustup.rs/) stable toolchain (`x86_64-pc-windows-msvc`) + Visual Studio Build Tools (C++ workload)
+- [Node.js](https://nodejs.org/) 18+
+- [Go](https://go.dev/) 1.24.5+ (builds `SKUYCODE Connect.exe`)
+- [Inno Setup 6](https://jrsoftware.org/isinfo.php) (optional, builds `SKUYCODE-Setup-<version>.exe`)
+
+### Build Windows Binary & Package
+```powershell
+# Build optimized SKUYCODE.exe, SKUYCODE Connect.exe, and stage target\SKUYCODE\
+.\Build-SKUYCODE.ps1 -Optimized
+```
+
+Or double-click **`Run-SKUYCODE.cmd`** to build (if needed) and launch automatically.
+
+To compile the Windows setup installer:
+```powershell
+& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" .\skuycode-setup.iss
+```
+Output is written to `userdesktop\SKUYCODE-Setup-0.8.0.exe`.
+
+### Build Linux Packages
+Install the native dependencies (`clang`, `cmake`, `pkg-config`, `nasm`, `libfontconfig1-dev`, `libxkbcommon-dev`, `libwayland-dev`, `libx11-dev`, `libxcb1-dev`, `libdbus-1-dev`, `libudev-dev`, `libssl-dev`, `rpm`, `squashfs-tools`, `zstd`, `binutils`), then run:
+
+```bash
+bash scripts/setup-linux-zig-cc.sh --glibc 2.31 --mode desktop
+bash Build-SKUYCODE-Linux.sh
+```
+
+Output artifacts are written to `target/SKUYCODE-Linux/`.
+
+---
+
+## Publishing a New Update (Auto-Updater)
+
+To ship an update to every installed SKUYCODE user:
+
+1. Bump `SKUYCODE_VERSION` in [`apps/desktop/src/skuycode_version.rs`](apps/desktop/src/skuycode_version.rs), `OPENCODE_RUNE_VERSION` in [`Build-SKUYCODE.ps1`](Build-SKUYCODE.ps1), and `AppVersion` / `OutputBaseFilename` in [`skuycode-setup.iss`](skuycode-setup.iss).
+2. Rebuild with `.\Build-SKUYCODE.ps1 -Optimized` and compile `skuycode-setup.iss`.
+3. Create a GitHub Release tagged `v<version>` (e.g., `v0.8.1`), upload `SKUYCODE-Setup-<version>.exe`, and include `SHA-256: <hash>` in the release notes.
+4. Installed copies automatically detect the new release, show the **SKUYCODE Update** modal, download & verify the installer, upgrade in place, and restart.
+
+---
+
+## Project Layout
+
+```text
+apps/desktop/             Main Rust desktop application (`opencode-desktop`)
+apps/desktop/src/skuycode*.rs   Home shelf, wordmark, Egress router, version & auto-updater
+crates/skuycode-egress/   Zero-dependency proxy/SOCKS5/Tor/WireGuard helper crate
+crates/opencode-*/        Core runtime, UI, storage, i18n, and plugin crates
+features/                 Modular UI/feature crates (settings, review, files, terminal, ...)
+skuycode/                 SKUYCODE Connect (Go), skills, profile template, SVG mark, docs
+packaging/                Linux packaging scripts and Arch PKGBUILD
+skuycode-setup.iss        Inno Setup installer script for Windows
+```
+
+---
+
+## License
+
+SKUYCODE is released under the **MIT License** — see [`LICENSE`](LICENSE) and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for full copyright and attribution notices.
+Built on [OpenCode Rune](https://github.com/anomalyco/opencode-rune).

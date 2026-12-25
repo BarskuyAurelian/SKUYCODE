@@ -1,0 +1,115 @@
+name: SKUYCODE Linux
+
+on:
+  workflow_dispatch:
+    inputs:
+      package:
+        description: Build Linux packages after checks pass
+        type: boolean
+        default: false
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore executable bit on shell scripts
+        run: chmod +x apps/desktop/scripts/*.sh scripts/*.sh packaging/linux/*.sh Build-SKUYCODE-Linux.sh
+      - name: Install Linux desktop build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang cmake pkg-config nasm libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libdbus-1-dev libudev-dev libssl-dev rpm squashfs-tools zstd binutils
+      - name: Rust toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: skuycode-linux-check
+      - name: Configure Zig C/C++/linker for glibc 2.31
+        run: bash scripts/setup-linux-zig-cc.sh --glibc 2.31 --mode desktop
+      - name: Cargo check (Linux desktop)
+        run: cargo check --locked -p opencode-desktop
+
+  package:
+    needs: check
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions:
+      contents: write
+    env:
+      OPENCODE_RUNE_BUNDLE_ID: dev.skuycode.app
+      OPENCODE_RUNE_URL_SCHEME: skuycode
+      OPENCODE_RUNE_WINDOW_TITLE: SKUYCODE
+      OPENCODE_RUNE_BUILD_CHANNEL: local
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore executable bit on shell scripts
+        run: chmod +x apps/desktop/scripts/*.sh scripts/*.sh packaging/linux/*.sh Build-SKUYCODE-Linux.sh
+      - name: Install Linux package build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang cmake pkg-config nasm libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libdbus-1-dev libudev-dev libssl-dev rpm squashfs-tools zstd binutils file
+      - name: Rust toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: skuycode-linux-package
+      - name: Configure Zig C/C++/linker for glibc 2.31
+        run: bash scripts/setup-linux-zig-cc.sh --glibc 2.31 --mode desktop
+      - name: Resolve version
+        id: version
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version=$(sed -n 's/^pub(crate) const SKUYCODE_VERSION: &str = "\(.*\)";$/\1/p' apps/desktop/src/skuycode_version.rs)
+          fi
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.+][0-9A-Za-z.+-]+)?$ ]] || { echo "::error::invalid version '$version'"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "OPENCODE_RUNE_VERSION=$version" >> "$GITHUB_ENV"
+          echo "SKUYCODE version: $version"
+      - name: Build Linux artifacts
+        run: bash Build-SKUYCODE-Linux.sh
+        env:
+          OPENCODE_RUNE_VERSION: ${{ steps.version.outputs.version }}
+          SKUYCODE_REQUIRE_APPIMAGE: "1"
+      - name: Verify artifacts
+        run: |
+          ls -l target/SKUYCODE-Linux
+          test -s target/SKUYCODE-Linux/SHA256SUMS
+          (cd target/SKUYCODE-Linux && sha256sum --check --strict SHA256SUMS)
+          tar_listing=$(zstd -dc target/SKUYCODE-Linux/SKUYCODE-*-linux-x64.tar.zst | tar -tvf -)
+          grep -q 'bin/skuycode' <<<"$tar_listing"
+          grep -q 'share/opencode-rune/opencode-cli' <<<"$tar_listing"
+          grep -q 'share/applications/skuycode.desktop' <<<"$tar_listing"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: skuycode-${{ steps.version.outputs.version }}-linux-x64
+          path: target/SKUYCODE-Linux/*
+          if-no-files-found: error
+      - name: Publish tagged release assets
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if ! gh release view "v$VERSION" >/dev/null 2>&1; then
+            gh release create "v$VERSION" --title "SKUYCODE $VERSION" --generate-notes --verify-tag
+          fi
+          gh release upload "v$VERSION" target/SKUYCODE-Linux/SKUYCODE-"$VERSION"-linux-x64.* target/SKUYCODE-Linux/SHA256SUMS --clobber
