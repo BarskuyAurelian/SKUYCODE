@@ -5,29 +5,111 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
+use crate::skuycode::api_keys::Provider;
+
 const CONFIG_SCHEMA: &str = "https://opencode.ai/config.json";
 const SUPERPOWERS_PACKAGE: &str = "superpowers";
+const BRIDGE_ARG: &str = "mcp-bridge";
 
 pub(super) fn config_path(engine: &Path) -> PathBuf {
     engine.join("config").join("opencode").join("opencode.json")
 }
 
-pub(super) fn exa_entry() -> Value {
-    json!({
-        "type": "remote",
-        "url": "https://mcp.exa.ai/mcp",
-        "oauth": false,
-        "headers": { "x-api-key": "{env:EXA_API_KEY}" }
+/// The legacy remote entries earlier SKUYCODE releases wrote; only these exact values are
+/// migrated to the local bridge that reads `EXA_API_KEY` / `SERPAPI_API_KEY` from the keyring.
+fn legacy_entry(provider: Provider) -> Value {
+    match provider {
+        Provider::Exa => json!({
+            "type": "remote",
+            "url": "https://mcp.exa.ai/mcp",
+            "oauth": false,
+            "headers": { "x-api-key": "{env:EXA_API_KEY}" }
+        }),
+        Provider::SerpApi => json!({
+            "type": "remote",
+            "url": "https://mcp.serpapi.com/mcp",
+            "oauth": false,
+            "headers": { "Authorization": "Bearer {env:SERPAPI_API_KEY}" }
+        }),
+    }
+}
+
+fn bridge_exe() -> PathBuf {
+    std::env::current_exe().unwrap_or_else(|_| {
+        PathBuf::from(if cfg!(windows) { "SKUYCODE.exe" } else { "skuycode" })
     })
 }
 
-pub(super) fn serpapi_entry() -> Value {
+fn bridge_entry_for(exe: &Path, provider: Provider) -> Value {
     json!({
-        "type": "remote",
-        "url": "https://mcp.serpapi.com/mcp",
-        "oauth": false,
-        "headers": { "Authorization": "Bearer {env:SERPAPI_API_KEY}" }
+        "type": "local",
+        "command": [
+            exe.to_string_lossy().into_owned(),
+            BRIDGE_ARG,
+            provider.arg()
+        ]
     })
+}
+
+/// Default `(name, entry)` pairs for the Exa and SerpApi local stdio bridges.
+pub(super) fn bridge_defaults() -> Vec<(&'static str, Value)> {
+    let exe = bridge_exe();
+    Provider::ALL
+        .iter()
+        .map(|provider| (provider.arg(), bridge_entry_for(&exe, *provider)))
+        .collect()
+}
+
+fn is_bridge_entry(entry: &Value, provider: Provider) -> bool {
+    entry.get("type").and_then(Value::as_str) == Some("local")
+        && entry.get("command").and_then(Value::as_array).is_some_and(|command| {
+            command.len() == 3
+                && command[0].is_string()
+                && command[1].as_str() == Some(BRIDGE_ARG)
+                && command[2].as_str() == Some(provider.arg())
+        })
+}
+
+/// Replaces our exact legacy remote Exa/SerpApi defaults with the local bridge entry and
+/// refreshes an existing bridge entry's executable path. User-customized entries and legacy
+/// top-level `mcp.<name>` entries are left untouched; invalid JSON is reported, never rewritten.
+pub(super) fn migrate_bridge(engine: &Path) -> Result<bool, String> {
+    let (mut value, _) = read_config(engine)?;
+    let root = value
+        .as_object_mut()
+        .ok_or_else(|| "opencode.json top-level value is not an object".to_owned())?;
+    let Some(mcp) = root.get_mut("mcp").and_then(Value::as_object_mut) else {
+        return Ok(false);
+    };
+    let legacy: [bool; 2] = [mcp.contains_key("exa"), mcp.contains_key("serpapi")];
+    let Some(servers) = mcp.get_mut("servers").and_then(Value::as_object_mut) else {
+        return Ok(false);
+    };
+    let exe = bridge_exe();
+    let exe_text = exe.to_string_lossy().into_owned();
+    let mut changed = false;
+    for provider in Provider::ALL {
+        if legacy[provider.index()] {
+            continue;
+        }
+        let Some(entry) = servers.get_mut(provider.arg()) else {
+            continue;
+        };
+        if *entry == legacy_entry(provider) {
+            *entry = bridge_entry_for(&exe, provider);
+            changed = true;
+        } else if is_bridge_entry(entry, provider)
+            && let Some(command) = entry.get_mut("command").and_then(Value::as_array_mut)
+            && command[0].as_str() != Some(exe_text.as_str())
+        {
+            command[0] = Value::String(exe_text.clone());
+            changed = true;
+        }
+    }
+    if changed {
+        write_config(engine, &value)?;
+    }
+    Ok(changed)
 }
 
 /// A V2 `mcp.servers.<name>` local server entry.

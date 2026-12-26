@@ -501,6 +501,11 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
 /// Runs the native desktop application entrypoint.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn run_native() {
+    // Hidden MCP bridge mode: the engine starts Exa/SerpApi through this executable with
+    // `mcp-bridge exa|serpapi`; it exits before any console/runtime/GUI initialization.
+    if skuycode::mcp_bridge::run_if_asked() {
+        return;
+    }
     // Short-lived Reset usage worker: runs in its own console/session, exits before runtime init.
     if usage::reset_worker::run_if_asked() {
         return;

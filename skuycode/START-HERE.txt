@@ -22,8 +22,10 @@ Bundled defaults
   download-only setup continues in the background and a failed install is
   retried next launch. The first run needs internet access once to fetch the
   browse CLI (~5 MB) and, on Windows, Node.js, uv, Python 3.12 packages and
-  npm modules under %APPDATA%\skuycode\engine\runtime. Set EXA_API_KEY and
-  SERPAPI_API_KEY in your environment to authenticate the search servers.
+  npm modules under %APPDATA%\skuycode\engine\runtime. Enter Exa and
+  SerpApi API keys from the API Keys button in the app; they are stored in the
+  OS keyring and masked by default. EXA_API_KEY and SERPAPI_API_KEY in your
+  environment remain an optional fallback when no key is saved.
   The word and office entries allow the user's home folder by default; edit
   the entry's ALLOWED_DIRECTORIES / OFFICE_COM_ALLOWED_ROOTS to narrow it.
 

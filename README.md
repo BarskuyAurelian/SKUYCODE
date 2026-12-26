@@ -36,6 +36,7 @@ Maintained by **BarskuyAurelian** — [github.com/BarskuyAurelian/SKUYCODE](http
 - **Integrated Tools** — file explorer, side-by-side diffs/review, integrated terminal, session search, tabs, and command palette.
 - **Starter Shelf & Task Guides** — quick-start prompts (`Explore project`, `Review changes`, `Run checks`) plus reusable one-task skills and per-window profiles (`SKUYCODE.profile.md`).
 - **Bundled Defaults** — fresh installs ship 23 user skills, default MCP servers (`exa`, `serpapi`, `browse`, plus Office COM and Word on Windows) and the Superpowers plugin. The first launch seeds skills and merges missing entries into the engine's `opencode.json` without overwriting existing settings; see [Bundled Defaults](#bundled-defaults).
+- **API Keys Dialog** — paste Exa and SerpApi keys into the OS keyring with masked fields and a show/hide eye toggle; keys never enter `opencode.json`, environment variables, prompts, or model context.
 - **Built-in Browser Pane** — inspect live web apps, capture screenshots, and let the agent test workflows directly inside Windows sessions (`Ctrl+Alt+B`).
 - **Connectors (`SKUYCODE Connect`)** — optional local helper (`SKUYCODE Connect.exe`) for read-only GitHub, Gmail, Google Drive, Google Calendar, and third-party MCP integrations with DPAPI credential protection on Windows.
 
@@ -106,14 +107,16 @@ The package ships a `Bundled\` folder beside `SKUYCODE.exe` (Linux packages use 
 | Default | Where it goes | Details |
 | --- | --- | --- |
 | 23 user skills | `engine\config\opencode\skills\<name>\` | Copied only when absent. `rune-ui` is the generated system skill and stays separate. |
-| Exa MCP | `opencode.json` → `mcp.servers.exa` | Remote `https://mcp.exa.ai/mcp`, reads `EXA_API_KEY`. |
-| SerpApi MCP | `opencode.json` → `mcp.servers.serpapi` | Remote `https://mcp.serpapi.com/mcp`, reads `SERPAPI_API_KEY`. |
+| Exa MCP | `opencode.json` → `mcp.servers.exa` | Local `SKUYCODE.exe mcp-bridge exa` bridge to `https://mcp.exa.ai/mcp`; reads the Exa key from the OS keyring (entered in **API Keys**) or falls back to `EXA_API_KEY`. |
+| SerpApi MCP | `opencode.json` → `mcp.servers.serpapi` | Local `SKUYCODE.exe mcp-bridge serpapi` bridge to `https://mcp.serpapi.com/mcp`; reads the SerpApi key from the OS keyring (entered in **API Keys**) or falls back to `SERPAPI_API_KEY`. |
 | Browse MCP | `opencode.json` → `mcp.servers.browse` | Fetches the pinned stable `browse` CLI manifest (~5 MB), verifies its SHA-256, installs it under `engine\runtime\bin` and runs `browse install --agent opencode`. |
 | Office COM MCP (Windows) | `opencode.json` → `mcp.servers.office` | First run downloads `uv` 0.14.0, installs a managed Python 3.12 and syncs `office-com` into `engine\runtime\office`. |
 | Word MCP (Windows) | `opencode.json` → `mcp.servers.word` | First run downloads Node.js 26.7.0, runs `npm ci` for the bundled Word server and copies the prebuilt WinAx addon. |
 | Superpowers plugin | `opencode.json` → `plugins` | Appends `superpowers@git+https://github.com/obra/superpowers.git`. |
 
 The first run therefore needs internet access once (to download `browse`, plus Node.js, `uv` and Python packages on Windows). Local MCP processes are added only after their runtime is ready, and a failed download/install is logged and retried on the next launch. The `word` and `office` entries default their allowed-directory variables to the user's home folder; edit those entries in `opencode.json` to narrow access. Linux packages ship the skills and set up Exa, SerpApi, browse and Superpowers, while the Windows-only Office/Word runtimes are skipped.
+
+Open **API Keys** in the app (`skuycode.api_keys` command) to paste Exa and SerpApi keys. They are stored in the OS keyring (Windows Credential Manager, macOS Keychain, Linux Secret Service), masked by default with a show/hide eye toggle, and never written to `opencode.json`, environment variables, prompts, or model context. The local stdio bridge reads the saved key only for that provider's outbound MCP request; earlier exact legacy remote `exa`/`serpapi` entries are migrated to the bridge while customized entries and legacy top-level `mcp.<name>` entries are preserved. Without a saved key the bridge falls back to `EXA_API_KEY` / `SERPAPI_API_KEY` when set, and keyless Exa search/fetch and SerpApi tool discovery still work.
 
 ---
 

@@ -49,10 +49,13 @@ fn prepare(engine: &Path) {
 }
 
 fn merge_defaults(engine: &Path) {
-    let mut servers = vec![("exa", config::exa_entry()), ("serpapi", config::serpapi_entry())];
+    let mut servers = config::bridge_defaults();
     servers.extend(mcp::entries(engine));
     match config::merge_servers(engine, &servers) {
         Ok(_) => {
+            if let Err(err) = config::migrate_bridge(engine) {
+                eprintln!("skuycode: opencode.json MCP bridge migration: {err}");
+            }
             if let Err(err) = config::ensure_superpowers(engine, SUPERPOWERS_PLUGIN) {
                 eprintln!("skuycode: Superpowers plugin config: {err}");
             }

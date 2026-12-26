@@ -3,6 +3,10 @@
 
 pub(crate) mod router;
 #[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod api_keys;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod mcp_bridge;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod provision;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod updater;
@@ -715,6 +719,14 @@ pub(crate) fn utility(s: &App, p: &Pal) -> Option<El> {
                     s.open_model_picker_for_provider("opencode", tx)
                 }),
             );
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        bar = bar.child(
+            link("API Keys", &ic::LOCK)
+                .help("Store Exa and SerpApi API keys in your system keyring")
+                .on_press(|s: &mut App, tx: &mut Tx| api_keys::open(s, tx)),
+        );
     }
     Some(
         bar.child(
