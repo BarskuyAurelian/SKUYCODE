@@ -35,6 +35,7 @@ Maintained by **BarskuyAurelian** — [github.com/BarskuyAurelian/SKUYCODE](http
 - **Bundled OpenCode v2 Engine** — runs an isolated local engine instance (`opencode-cli 2.6.3`) for tool execution, file edits, permissions, diffs, and session history without interfering with other OpenCode apps.
 - **Integrated Tools** — file explorer, side-by-side diffs/review, integrated terminal, session search, tabs, and command palette.
 - **Starter Shelf & Task Guides** — quick-start prompts (`Explore project`, `Review changes`, `Run checks`) plus reusable one-task skills and per-window profiles (`SKUYCODE.profile.md`).
+- **Bundled Defaults** — fresh installs ship 23 user skills, default MCP servers (`exa`, `serpapi`, `browse`, plus Office COM and Word on Windows) and the Superpowers plugin. The first launch seeds skills and merges missing entries into the engine's `opencode.json` without overwriting existing settings; see [Bundled Defaults](#bundled-defaults).
 - **Built-in Browser Pane** — inspect live web apps, capture screenshots, and let the agent test workflows directly inside Windows sessions (`Ctrl+Alt+B`).
 - **Connectors (`SKUYCODE Connect`)** — optional local helper (`SKUYCODE Connect.exe`) for read-only GitHub, Gmail, Google Drive, Google Calendar, and third-party MCP integrations with DPAPI credential protection on Windows.
 
@@ -95,6 +96,24 @@ makepkg -si
 | Connectors Credentials | `%LOCALAPPDATA%\SKUYCODE\Connect\` |
 | Desktop Logs | `%LOCALAPPDATA%\skuycode\Logs\` |
 | Custom Instructions | `SKUYCODE.profile.md` (next to `SKUYCODE.exe`, UTF-8, ≤ 16 KiB) |
+| Engine Config & Skills | `%APPDATA%\skuycode\engine\config\opencode\` (`opencode.json`, `skills\`, `AGENTS.md`) |
+| Engine Runtimes | `%APPDATA%\skuycode\engine\runtime\` (`browse`, `node`, `uv`, `word`, `office`, `cache`) |
+
+### Bundled Defaults
+
+The package ships a `Bundled\` folder beside `SKUYCODE.exe` (Linux packages use `/usr/share/opencode-rune/Bundled`). On launch, before the bundled engine starts, SKUYCODE seeds missing defaults and then finishes the slower downloads and installs on a background thread. Existing skill files, plugin entries, MCP servers and credentials in `opencode.json` are preserved; an existing entry always wins, and invalid JSON is left untouched.
+
+| Default | Where it goes | Details |
+| --- | --- | --- |
+| 23 user skills | `engine\config\opencode\skills\<name>\` | Copied only when absent. `rune-ui` is the generated system skill and stays separate. |
+| Exa MCP | `opencode.json` → `mcp.servers.exa` | Remote `https://mcp.exa.ai/mcp`, reads `EXA_API_KEY`. |
+| SerpApi MCP | `opencode.json` → `mcp.servers.serpapi` | Remote `https://mcp.serpapi.com/mcp`, reads `SERPAPI_API_KEY`. |
+| Browse MCP | `opencode.json` → `mcp.servers.browse` | Fetches the pinned stable `browse` CLI manifest (~5 MB), verifies its SHA-256, installs it under `engine\runtime\bin` and runs `browse install --agent opencode`. |
+| Office COM MCP (Windows) | `opencode.json` → `mcp.servers.office` | First run downloads `uv` 0.14.0, installs a managed Python 3.12 and syncs `office-com` into `engine\runtime\office`. |
+| Word MCP (Windows) | `opencode.json` → `mcp.servers.word` | First run downloads Node.js 26.7.0, runs `npm ci` for the bundled Word server and copies the prebuilt WinAx addon. |
+| Superpowers plugin | `opencode.json` → `plugins` | Appends `superpowers@git+https://github.com/obra/superpowers.git`. |
+
+The first run therefore needs internet access once (to download `browse`, plus Node.js, `uv` and Python packages on Windows). Local MCP processes are added only after their runtime is ready, and a failed download/install is logged and retried on the next launch. The `word` and `office` entries default their allowed-directory variables to the user's home folder; edit those entries in `opencode.json` to narrow access. Linux packages ship the skills and set up Exa, SerpApi, browse and Superpowers, while the Windows-only Office/Word runtimes are skipped.
 
 ---
 
@@ -148,13 +167,14 @@ To ship an update to every installed SKUYCODE user:
 ```text
 apps/desktop/             Main Rust desktop application (`opencode-desktop`)
 apps/desktop/src/skuycode/   Home shelf, wordmark, Egress router, version & auto-updater
+apps/desktop/src/skuycode/provision/   First-run skills, MCP servers, runtimes and Superpowers setup
 apps/desktop/src/skuycode/router/worker/   WARP / route / probe / bridge worker modules
 apps/desktop/src/usage/    Usage probe and Reset usage worker modules
 apps/desktop/src/jailbreak/   Prompt library panel, matching, AGENTS.md sync and state
 crates/skuycode-egress/   Zero-dependency proxy/SOCKS5/Tor/WireGuard helper crate
 crates/opencode-*/        Core runtime, UI, storage, i18n, and plugin crates
 features/                 Modular UI/feature crates (settings, review, files, terminal, ...)
-skuycode/                 SKUYCODE Connect (Go), skills, profile template, SVG mark, docs
+skuycode/                 SKUYCODE Connect (Go), skills, bundled Word/Office sources, profile template, SVG mark, docs
 packaging/                Linux packaging scripts and Arch PKGBUILD
 skuycode-setup.iss        Inno Setup installer script for Windows
 ```

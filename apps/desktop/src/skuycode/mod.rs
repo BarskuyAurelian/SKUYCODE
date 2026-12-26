@@ -3,6 +3,8 @@
 
 pub(crate) mod router;
 #[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod provision;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod updater;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod version;

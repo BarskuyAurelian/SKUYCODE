@@ -1,0 +1,124 @@
+import { z } from "zod";
+import { createRegTool, locatorFields } from "./shared.js";
+export function locatorFromArgs(args) {
+    const by = args.by ?? "heading";
+    const base = { by };
+    if (by === "heading" || by === "paragraph") {
+        if (args.match != null)
+            base.match = args.match;
+        if (args.matchMode != null)
+            base.matchMode = args.matchMode;
+        if (args.occurrence != null)
+            base.occurrence = args.occurrence;
+        if (args.level != null)
+            base.level = args.level;
+    }
+    if (by === "table") {
+        if (args.occurrence != null)
+            base.occurrence = args.occurrence;
+    }
+    if (by === "bookmark") {
+        base.name = args.name;
+    }
+    if (args.offsetDirection != null || args.offsetCount != null) {
+        base.offset = {
+            direction: args.offsetDirection ?? "after",
+            count: args.offsetCount ?? 1,
+        };
+    }
+    return base;
+}
+function formatPosition(pos) {
+    if (!pos.found)
+        return `Location not found: ${pos.error ?? "unknown reason"}`;
+    const parts = [`📍 Paragraph ${pos.paragraphIndex}`];
+    if (pos.headingContext)
+        parts.push(`Under: ${pos.headingContext}`);
+    if (pos.tableIndex != null)
+        parts.push(`Table #${pos.tableIndex}`);
+    return parts.join(" | ");
+}
+export function registerSemanticTools(server, context, cursor, formatter, contentWriter, positionMap, security) {
+    const regTool = createRegTool(server, security, context);
+    regTool("word_locate", {
+        description: "Resolve a semantic location in the document and return position info. WHEN: need to find where a heading/paragraph/table/bookmark is before editing. NOT: want to move cursor? use word_select_at instead.",
+        inputSchema: locatorFields,
+    }, async (args) => {
+        const locator = locatorFromArgs(args);
+        const pos = await positionMap.resolve(locator);
+        if (!pos.found) {
+            return `Action: Locate failed\nDetail: ${pos.error}`;
+        }
+        const lines = [
+            `Action: Location resolved`,
+            `Detail: ${formatPosition(pos)}`,
+        ];
+        if (pos.tableIndex != null) {
+            lines.push(`Next: word_select_at({by:'table', occurrence:${pos.tableIndex}}) to move cursor, or word_edit_cell_at({table:{by:'table', occurrence:${pos.tableIndex}}, row:1, column:1, text:'...'})`);
+        }
+        else {
+            lines.push(`Next: word_select_at(${JSON.stringify(args)}) to move cursor`);
+        }
+        return lines.join("\n");
+    });
+    regTool("word_select_at", {
+        description: "Move cursor to a semantic location (heading/paragraph/table/bookmark). WHEN: need to navigate precisely without calculating paragraph numbers. NOT: just want to check location? use word_locate.",
+        inputSchema: locatorFields,
+    }, async (args) => {
+        const locator = locatorFromArgs(args);
+        const skipFresh = locator.by === "bookmark";
+        const pos = await positionMap.resolve(locator, skipFresh);
+        if (!pos.found) {
+            return `Action: Select failed\nDetail: ${pos.error}`;
+        }
+        await cursor.goToParagraph(pos.paragraphIndex);
+        return `Action: Cursor moved\nDetail: ${formatPosition(pos)}`;
+    });
+    regTool("word_insert_at", {
+        description: "Insert Markdown content at a semantic location. Supports headings, bold, italic, lists, tables, code blocks, blockquotes. WHEN: need to write structured content at a specific heading/paragraph. NOT: creating a new document? use word_stream_start instead.",
+        inputSchema: {
+            ...locatorFields,
+            text: z.string().max(100000).describe("Markdown content to insert"),
+        },
+    }, async (args) => {
+        if (args.by === "cursor") {
+            const result = await contentWriter.insertAtCursor(args.text);
+            const preview = args.text.slice(0, 80) + (args.text.length > 80 ? "..." : "");
+            return `Action: Markdown inserted at cursor\nDetail: "${preview}" (${result.blocks} blocks, ${result.chars} chars)`;
+        }
+        const locator = locatorFromArgs(args);
+        const pos = await positionMap.resolve(locator);
+        if (!pos.found) {
+            return `Action: Insert failed\nDetail: ${pos.error}`;
+        }
+        await cursor.goToParagraph(pos.paragraphIndex);
+        const result = await contentWriter.insertAtCursor(args.text);
+        const preview = args.text.slice(0, 80) + (args.text.length > 80 ? "..." : "");
+        return `Action: Markdown inserted\nDetail: "${preview}" (${result.blocks} blocks, ${result.chars} chars) at ${formatPosition(pos)}`;
+    });
+    regTool("word_edit_cell_at", {
+        description: "Edit a table cell by first locating the table semantically. WHEN: need to edit a specific cell but don't know the table index. NOT: already know the table index? use word_edit_cell.",
+        inputSchema: {
+            ...locatorFields,
+            row: z.number().int().min(1).max(1000).describe("Row number (1-based)"),
+            column: z.number().int().min(1).max(1000).describe("Column number (1-based)"),
+            text: z.string().max(100000).describe("New cell text"),
+        },
+    }, async (args) => {
+        const locator = locatorFromArgs(args);
+        const pos = await positionMap.resolve(locator);
+        if (!pos.found) {
+            return `Action: Edit cell failed\nDetail: ${pos.error}`;
+        }
+        const tableIdx = pos.tableIndex ?? 1;
+        await formatter.editTableCell({
+            tableIndex: tableIdx,
+            row: args.row,
+            column: args.column,
+            text: args.text,
+        });
+        const preview = args.text.slice(0, 50) + (args.text.length > 50 ? "..." : "");
+        return `Action: Cell (${args.row},${args.column}) in table at ${formatPosition(pos)} updated\nDetail: "${preview}"`;
+    });
+}
+//# sourceMappingURL=semantic.js.map

@@ -3,7 +3,7 @@ Maintained by BarskuyAurelian
 https://github.com/BarskuyAurelian/SKUYCODE
 
 Close the older app. Extract the complete ZIP into a fresh folder, then open
-SKUYCODE.exe. Keep the other files beside it.
+SKUYCODE.exe. Keep the other files beside it, including the Bundled folder.
 Tip: extract with 7-Zip (free) instead of Windows Explorer and no
 SmartScreen prompt appears at all. Explorer stamps extracted files as
 downloaded; 7-Zip does not. If you already extracted with Explorer, run
@@ -12,6 +12,20 @@ those marks for everything else automatically. This is a portable, unsigned
 release preview. If you customized SKUYCODE.profile.md, copy your version into
 the new folder. The optimized client uses a separate desktop preferences
 folder from 0.1. OpenCode may still reuse local credentials and sessions.
+
+Bundled defaults
+  On first launch SKUYCODE uses the Bundled folder (keep it beside the app)
+  to seed the 23 bundled user skills into the engine's skills folder and to
+  add its default MCP servers (Exa, SerpApi, browse; on Windows also Office
+  COM and Word) and the Superpowers plugin to the engine's opencode.json.
+  Existing skill files, MCP entries, plugin entries and credentials are kept;
+  download-only setup continues in the background and a failed install is
+  retried next launch. The first run needs internet access once to fetch the
+  browse CLI (~5 MB) and, on Windows, Node.js, uv, Python 3.12 packages and
+  npm modules under %APPDATA%\skuycode\engine\runtime. Set EXA_API_KEY and
+  SERPAPI_API_KEY in your environment to authenticate the search servers.
+  The word and office entries allow the user's home folder by default; edit
+  the entry's ALLOWED_DIRECTORIES / OFFICE_COM_ALLOWED_ROOTS to narrow it.
 
 On Linux: use the .deb, .rpm, AppImage or Arch package from the GitHub
 release, or extract SKUYCODE-0.9.0-linux-x64.tar.zst under ~/.local and
@@ -188,6 +202,9 @@ Egress router (optional)
   verify free usage and clear the saved sign-in when it works.
 
 New in 0.9.0
+  Bundled defaults: 23 user skills, Exa and SerpApi MCP servers, browse
+  setup, Windows Office/Word local MCP runtimes and the Superpowers plugin
+  are added on first launch without overwriting existing configuration.
   /jailbreak: open the panel from the composer or the starter shelf. It
   lists prompts from github.com/BarskuyAurelian/Jailbreak-SKUYCODE (22
   prompts) that are downloaded when needed and cached under the app data

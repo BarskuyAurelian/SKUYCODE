@@ -11,6 +11,7 @@
 //! `share/applications/*.desktop` byte-identical for `ocpatch-v1` delta base verification):
 //! - `bin/<slug>` (`0755`)
 //! - `share/<slug>/opencode-cli` (`0755`, optional)
+//! - `share/<slug>/Bundled/` (`0644` files, optional; first-run skills/runtimes shipped by SKUYCODE)
 //! - `share/applications/<wm_class>.desktop` (`0644`, optional, unmodified)
 //! - `share/icons/hicolor/<size>x<size>/apps/<slug>.png` (`0644`, optional)
 //! - `install.json` (`0644`, `{ "schema": 1, "channel": "...", "installed_at": ..., "xdg_registered": ..., "installed_icons": [...] }`)
@@ -368,6 +369,35 @@ fn copy_packaged_desktop(
     xdg::write_file_atomic(dst_parent, dst_name, normalized.as_bytes(), 0o644)
 }
 
+/// Recursively copies regular files from an optional directory tree, ignoring symlinks and
+/// special files and returning the number of files copied.
+fn copy_optional_tree(
+    cloner: &LinuxCloner,
+    src: &Path,
+    dst: &Path,
+    mode: u32,
+) -> Result<usize, String> {
+    let Ok(meta) = fs::symlink_metadata(src) else {
+        return Ok(0);
+    };
+    if meta.file_type().is_symlink() {
+        return Ok(0);
+    }
+    if meta.is_file() {
+        return Ok(usize::from(copy_optional_file(cloner, src, dst, mode)?));
+    }
+    if !meta.is_dir() {
+        return Ok(0);
+    }
+    let entries = fs::read_dir(src).map_err(|e| format!("could not read {}: {e}", src.display()))?;
+    let mut copied = 0usize;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("could not read {}: {e}", src.display()))?;
+        copied += copy_optional_tree(cloner, &entry.path(), &dst.join(entry.file_name()), mode)?;
+    }
+    Ok(copied)
+}
+
 fn copy_optional_file(
     cloner: &LinuxCloner,
     src: &Path,
@@ -496,6 +526,9 @@ pub fn install_linux(
                 &dst_pkg.join("apparmor-profile"),
                 0o644,
             )?;
+            // Carry the bundled first-run assets (skills; Windows-only runtime sources are absent
+            // from Linux packages) across in-app updates.
+            let _ = copy_optional_tree(&cloner, &src_pkg.join("Bundled"), &dst_pkg.join("Bundled"), 0o644)?;
             // Preserve packaged `.desktop` files byte-identical to `.tar.zst` so `ocpatch-v1`
             // delta base verification succeeds on the very first update (including AppImage installs).
             let src_apps = src_share.join("applications");
