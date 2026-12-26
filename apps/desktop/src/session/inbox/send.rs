@@ -234,6 +234,11 @@ impl App {
         // prompt of only composer quote chips leaves from its first chip, and any other from `"prompt"`.
         let from = launch_from.map_or_else(|| self.composer_launch_from(&wire.display), str::to_owned);
         let (agent, model) = self.picked_choice();
+        if command.is_none() {
+            // Keep AGENTS.md in step with the model that will answer this send, even if no picker
+            // or session-model event fired since the last model change.
+            let _ = crate::jailbreak::reconcile(self);
+        }
         // The server's user message takes this id, so it replaces the local copy below.
         let prompt = Prompt {
             id: Some(opencode_kit::client::message_id()),

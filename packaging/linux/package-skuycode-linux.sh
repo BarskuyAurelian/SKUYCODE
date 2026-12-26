@@ -4,7 +4,7 @@
 #   packaging/linux/package-skuycode-linux.sh <skuycode-binary> <output-directory>
 #
 # Environment:
-#   OPENCODE_RUNE_VERSION    version the binary was built with (required, e.g. 0.8.0)
+#   OPENCODE_RUNE_VERSION    version the binary was built with (required, e.g. 0.9.0)
 #   SKUYCODE_CLI_DIR             directory holding a fetched Linux `opencode-cli` and
 #                            `opencode-cli.version`; when unset, scripts/fetch-cli.mjs downloads
 #                            the pinned OpenCode CLI 2.6.3 into the package
@@ -253,7 +253,7 @@ Suggests: cloudflare-warp, tor, wireguard-tools, pkexec
 Description: SKUYCODE desktop client
  SKUYCODE is an independent MIT-licensed desktop client for OpenCode with
  an Egress router (Cloudflare WARP, proxy, Tor, WireGuard), free usage reset
- and /jailbreak profiles for free models.
+ and /jailbreak prompts written to AGENTS.md for the active model.
 EOF
 chmod 0644 "$root/DEBIAN/control"
 dpkg-deb -Zxz --root-owner-group --build "$root" "$stem.deb" >/dev/null
@@ -296,7 +296,7 @@ Suggests: cloudflare-warp, tor, wireguard-tools, polkit
 %description
 SKUYCODE is an independent MIT-licensed desktop client for OpenCode with an
 Egress router (Cloudflare WARP, proxy, Tor, WireGuard), free usage reset and
-/jailbreak profiles for free models.
+/jailbreak prompts written to AGENTS.md for the active model.
 
 %install
 mkdir -p "%{buildroot}"

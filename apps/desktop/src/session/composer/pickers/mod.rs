@@ -81,6 +81,7 @@ impl PickerHost for App {
         if self.picker_scope() == scope {
             crate::attachments::stage_incompatible_audio(self);
         }
+        let _ = crate::jailbreak::reconcile(self);
     }
     fn picker_agent_enabled(&self) -> bool {
         self.settings.show_agent
@@ -346,6 +347,7 @@ impl App {
         if visible && event.kind == SelectedKind::Model && event.has_durable {
             self.refresh_catalog_if_model_ref_unavailable(&event.durable.model);
         }
+        let _ = crate::jailbreak::reconcile(self);
     }
 
     /// Triggers a per-model throttled background refresh of `/api/provider` and `/api/model`

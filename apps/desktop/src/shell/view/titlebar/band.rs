@@ -57,7 +57,7 @@ pub(in crate::shell::view) fn titlebar_band(
             show_titlebar_items.then(|| crate::plugin_host::titlebar_surfaces_version(s, top)),
             show_titlebar_items.then(|| crate::plugin_host::ui::tooltip::slot_version_any(s, &["titlebar:"])),
             (!show_titlebar_items).then(crate::keymap::overrides::version),
-            show_titlebar_items.then(|| crate::skuycode_router::stamp(s)),
+            show_titlebar_items.then(|| crate::skuycode::router::stamp(s)),
         ),
     );
     let bar = rune::region_with("titlebar", bar_inputs, || {

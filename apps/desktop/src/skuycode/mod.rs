@@ -1,5 +1,12 @@
 //! The SKUYCODE shelf. A profile belongs to the window. A skill belongs to the next
 //! regular prompt. Both are local text, with no installation scripts or services.
+
+pub(crate) mod router;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod updater;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod version;
+
 use crate::{App, pickers::PickerHost as _};
 use opencode_kernel::{AppOverlays, CommandEntry, Feature, KernelBuilder, OverlayRegistration, Slot};
 use opencode_ui::{
@@ -23,7 +30,7 @@ macro_rules! pack {
         Pack {
             name: $title,
             summary: $summary,
-            body: include_str!(concat!("../../../skuycode/skills/", $file, ".md")),
+            body: include_str!(concat!("../../../../skuycode/skills/", $file, ".md")),
         }
     };
 }
@@ -106,13 +113,12 @@ pub(crate) fn badge(s: &App) -> String {
     }
 }
 pub(crate) fn compose(s: &mut App, mut prompt: String) -> String {
-    let jailbreak = cur_jailbreak(s);
     let shelf = s.kernel.slots.get_mut(&SHELF);
     let body = shelf
         .custom
         .as_deref()
         .unwrap_or(PROFILES[shelf.profile].body);
-    if !body.is_empty() || shelf.next.is_some() || jailbreak.is_some() {
+    if !body.is_empty() || shelf.next.is_some() {
         use std::fmt::Write;
         let bytes = prompt.len();
         let _ = writeln!(
@@ -131,17 +137,7 @@ pub(crate) fn compose(s: &mut App, mut prompt: String) -> String {
         );
         prompt.push_str(SKILLS[i].body.trim());
     }
-    if let Some(block) = jailbreak {
-        prompt.push_str(&block);
-    }
     prompt
-}
-
-/// The jailbreak prompt for the model that will answer this message (the composer's picked
-/// model, or the selection when nothing is picked yet).
-fn cur_jailbreak(s: &App) -> Option<String> {
-    let model = s.picked_choice().1.unwrap_or_else(|| s.selection().model);
-    crate::jailbreak::injection(s, &model)
 }
 
 pub(crate) fn open(s: &mut App, tx: &mut Tx) {
@@ -448,7 +444,7 @@ impl Feature<App> for Library {
                 crate::commands::order::JAILBREAK,
                 |s, tx| crate::jailbreak::open(s, tx),
             )
-            .describe("Add prompts from togg53192-cmd/jailbreaks to free models; /jailbreak on|off|auto|sync|apply|status")
+            .describe("Write prompts from BarskuyAurelian/Jailbreak-SKUYCODE to AGENTS.md for the selected model; /jailbreak on|off|auto|sync|apply|status")
             .slash("jailbreak")
             .slash_words(|s, words, tx| crate::jailbreak::command(s, words, tx))
             .section("skuycode")

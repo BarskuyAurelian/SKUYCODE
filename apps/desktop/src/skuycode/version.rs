@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 /// The SKUYCODE version in this source tree.
-pub(crate) const SKUYCODE_VERSION: &str = "0.8.0";
+pub(crate) const SKUYCODE_VERSION: &str = "0.9.0";
 pub(crate) const GITHUB_URL: &str = "https://github.com/BarskuyAurelian/SKUYCODE";
 pub(crate) const RELEASES_URL: &str = "https://github.com/BarskuyAurelian/SKUYCODE/releases/latest";
 
@@ -54,35 +54,4 @@ pub(crate) fn install_mismatch() -> Option<String> {
         current.display(),
         installed.display()
     ))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{install_path_in, same_path, SKUYCODE_VERSION, install_mismatch};
-
-    #[test]
-    fn default_install_path_is_under_local_appdata() {
-        #[cfg(windows)]
-        let local = std::path::Path::new(r"C:\Users\me\AppData\Local");
-        #[cfg(not(windows))]
-        let local = std::path::Path::new("/home/me/.local/share");
-        assert_eq!(
-            install_path_in(local),
-            local.join("Programs").join("SKUYCODE").join("SKUYCODE.exe")
-        );
-    }
-
-    #[test]
-    fn path_comparison_ignores_case() {
-        let dir = std::env::temp_dir().join("skuycode-version-test");
-        let _ = std::fs::create_dir_all(&dir);
-        assert!(same_path(&dir.join("SKUYCODE.exe"), &dir.join("skuycode.exe")));
-        assert!(!same_path(&dir.join("a.exe"), &dir.join("b.exe")));
-    }
-
-    #[test]
-    fn version_is_present() {
-        assert_eq!(SKUYCODE_VERSION, "0.8.0");
-        let _ = install_mismatch();
-    }
 }

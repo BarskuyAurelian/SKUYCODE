@@ -406,7 +406,7 @@ fn contents(s: &App, p: &Pal, top: f32, peek_shown: bool, inputs: impl std::hash
         .children(selection::bar(s, p))
         .children(crate::plugin_host::sidebar_items(s, p))
         .child(crate::skuycode::footer(s,p))
-        .child(crate::skuycode_router::button(s,p))
+        .child(crate::skuycode::router::button(s,p))
 }
 
 /// Native sidebar header row (macOS/Linux side tabs), isolated in its own `"sidebar-header"`

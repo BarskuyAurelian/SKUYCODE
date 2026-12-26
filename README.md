@@ -50,16 +50,17 @@ Maintained by **BarskuyAurelian** — [github.com/BarskuyAurelian/SKUYCODE](http
 - **Usage Reset Worker** — built-in recovery worker for rotatable backends (WARP / Tor) with backoff, cooldown tracking, and automatic session resume.
 
 ### Prompt Profiles (`/jailbreak`)
-- Runtime prompt library supporting automatic model mapping and manual per-model overrides.
-- Prompts are fetched on demand from upstream and cached locally under `<data>/jailbreaks/prompts/`.
-- Commands: `/jailbreak`, `/jailbreak on|off`, `/jailbreak auto [all]`, `/jailbreak sync`, `/jailbreak status`.
+- Applies to every model: writes a model-matched prompt from `https://github.com/BarskuyAurelian/Jailbreak-SKUYCODE.git` to the engine's global `AGENTS.md` (`<data>/engine/config/opencode/AGENTS.md`) and updates it automatically when the active model changes.
+- Selection order: manual per-model choice, longest model-ID prefix, provider fallback, then the generic `DeepSeek/Deepseek.md` prompt.
+- Prompts are fetched on demand from upstream and cached locally under `<data>/jailbreaks/prompts/`. An existing `AGENTS.md` is backed up to `<data>/jailbreaks/AGENTS.original.md` and restored when the switch is off.
+- Commands: `/jailbreak`, `/jailbreak on|off`, `/jailbreak auto [all]`, `/jailbreak sync`, `/jailbreak apply <name>`, `/jailbreak status`.
 
 ---
 
 ## Installation
 
 ### Windows x64 (Recommended)
-1. Download **`SKUYCODE-Setup-0.8.0.exe`** from the [Releases page](https://github.com/BarskuyAurelian/SKUYCODE/releases/latest).
+1. Download **`SKUYCODE-Setup-0.9.0.exe`** from the [Releases page](https://github.com/BarskuyAurelian/SKUYCODE/releases/latest).
 2. Run the installer and follow the prompts (no administrator rights required; installs to `%LOCALAPPDATA%\Programs\SKUYCODE`).
 3. Launch **SKUYCODE** from the Start menu or Desktop shortcut.
 
@@ -71,7 +72,7 @@ Linux packages (`.tar.zst`, `.deb`, `.rpm`, `.AppImage`) can be built with `Buil
 
 ```bash
 # Example: extract portable XDG tarball
-tar -I zstd -xf SKUYCODE-0.8.0-linux-x64.tar.zst -C ~/.local
+tar -I zstd -xf SKUYCODE-0.9.0-linux-x64.tar.zst -C ~/.local
 ~/.local/bin/skuycode
 ```
 
@@ -117,7 +118,7 @@ To compile the Windows setup installer:
 ```powershell
 & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" .\skuycode-setup.iss
 ```
-Output is written to `userdesktop\SKUYCODE-Setup-0.8.0.exe`.
+Output is written to `userdesktop\SKUYCODE-Setup-0.9.0.exe`.
 
 ### Build Linux Packages
 Install the native dependencies (`clang`, `cmake`, `pkg-config`, `nasm`, `libfontconfig1-dev`, `libxkbcommon-dev`, `libwayland-dev`, `libx11-dev`, `libxcb1-dev`, `libdbus-1-dev`, `libudev-dev`, `libssl-dev`, `rpm`, `squashfs-tools`, `zstd`, `binutils`), then run:
@@ -135,9 +136,9 @@ Output artifacts are written to `target/SKUYCODE-Linux/`.
 
 To ship an update to every installed SKUYCODE user:
 
-1. Bump `SKUYCODE_VERSION` in [`apps/desktop/src/skuycode_version.rs`](apps/desktop/src/skuycode_version.rs), `OPENCODE_RUNE_VERSION` in [`Build-SKUYCODE.ps1`](Build-SKUYCODE.ps1), and `AppVersion` / `OutputBaseFilename` in [`skuycode-setup.iss`](skuycode-setup.iss).
+1. Bump `SKUYCODE_VERSION` in [`apps/desktop/src/skuycode/version.rs`](apps/desktop/src/skuycode/version.rs), `OPENCODE_RUNE_VERSION` in [`Build-SKUYCODE.ps1`](Build-SKUYCODE.ps1), and `AppVersion` / `OutputBaseFilename` in [`skuycode-setup.iss`](skuycode-setup.iss).
 2. Rebuild with `.\Build-SKUYCODE.ps1 -Optimized` and compile `skuycode-setup.iss`.
-3. Create a GitHub Release tagged `v<version>` (e.g., `v0.8.1`), upload `SKUYCODE-Setup-<version>.exe`, and include `SHA-256: <hash>` in the release notes.
+3. Create a GitHub Release tagged `v<version>` (e.g., `v0.9.0`), upload `SKUYCODE-Setup-<version>.exe`, and include `SHA-256: <hash>` in the release notes.
 4. Installed copies automatically detect the new release, show the **SKUYCODE Update** modal, download & verify the installer, upgrade in place, and restart.
 
 ---
@@ -146,7 +147,10 @@ To ship an update to every installed SKUYCODE user:
 
 ```text
 apps/desktop/             Main Rust desktop application (`opencode-desktop`)
-apps/desktop/src/skuycode*.rs   Home shelf, wordmark, Egress router, version & auto-updater
+apps/desktop/src/skuycode/   Home shelf, wordmark, Egress router, version & auto-updater
+apps/desktop/src/skuycode/router/worker/   WARP / route / probe / bridge worker modules
+apps/desktop/src/usage/    Usage probe and Reset usage worker modules
+apps/desktop/src/jailbreak/   Prompt library panel, matching, AGENTS.md sync and state
 crates/skuycode-egress/   Zero-dependency proxy/SOCKS5/Tor/WireGuard helper crate
 crates/opencode-*/        Core runtime, UI, storage, i18n, and plugin crates
 features/                 Modular UI/feature crates (settings, review, files, terminal, ...)
