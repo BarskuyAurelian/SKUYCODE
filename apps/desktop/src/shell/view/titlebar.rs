@@ -101,7 +101,7 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
         let items = crate::plugin_host::titlebar_items(s, p);
         let trigger = narrow_tabs_trigger(s, p);
         let mut built = bar.trailing_padding(if items.is_some() { 8.0 } else { 8.0 + 6.0 }).tabs(trigger);
-        built = built.trailing(crate::skuycode_router::titlebar_button(s, p, true));
+        built = built.trailing(crate::skuycode::router::titlebar_button(s, p, true));
         if let Some(items) = items {
             built = built.trailing(items);
         }
@@ -170,7 +170,7 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
         None => bar,
     };
     // Top tabs hide the sidebar, so the Egress router lives as a trailing titlebar control.
-    bar = bar.trailing(crate::skuycode_router::titlebar_button(s, p, false));
+    bar = bar.trailing(crate::skuycode::router::titlebar_button(s, p, false));
     if let Some(items) = crate::plugin_host::titlebar_items(s, p) {
         let items = match ui_direction() {
             rune::Direction::Rtl => items.ml(12.0),

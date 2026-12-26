@@ -95,7 +95,7 @@ fn apply_service_overrides(env: &mut BTreeMap<String, String>, isolated: bool) {
     }
 
     apply_loopback_no_proxy(env);
-    crate::skuycode_router::apply_env(env);
+    crate::skuycode::router::apply_env(env);
 }
 
 /// Full user environment merged with the cached Unix login-shell environment, for plugin child

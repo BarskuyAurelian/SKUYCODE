@@ -56,8 +56,8 @@ while [ $# -gt 0 ]; do
 done
 
 if [ -z "$version" ]; then
-  version=$(sed -n 's/^pub(crate) const SKUYCODE_VERSION: &str = "\(.*\)";$/\1/p' "$root/apps/desktop/src/skuycode_version.rs")
-  [ -n "$version" ] || die "could not read SKUYCODE_VERSION from apps/desktop/src/skuycode_version.rs"
+  version=$(sed -n 's/^pub(crate) const SKUYCODE_VERSION: &str = "\(.*\)";$/\1/p' "$root/apps/desktop/src/skuycode/version.rs")
+  [ -n "$version" ] || die "could not read SKUYCODE_VERSION from apps/desktop/src/skuycode/version.rs"
 fi
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.+][0-9A-Za-z.+-]+)?$ ]] || die "invalid version '$version'"
 [ "$(uname -s)" = "Linux" ] || die "run this on Linux (it builds and packages the Linux client)"

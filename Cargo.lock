@@ -3200,6 +3200,7 @@ dependencies = [
  "serde_json",
  "session-view",
  "sha2",
+ "skuycode-egress",
  "terminal",
  "toml_edit",
  "ureq",
@@ -3207,7 +3208,6 @@ dependencies = [
  "url",
  "wasm-bindgen",
  "wasm-bindgen-futures",
- "skuycode-egress",
  "web-sys",
  "win-install",
  "windows-sys 0.61.2",
@@ -6067,6 +6067,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "skuycode-egress"
+version = "0.1.0"
+
+[[package]]
 name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7139,10 +7143,6 @@ dependencies = [
  "once_cell",
  "pkg-config",
 ]
-
-[[package]]
-name = "skuycode-egress"
-version = "0.1.0"
 
 [[package]]
 name = "web-sys"

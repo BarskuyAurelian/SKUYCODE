@@ -248,18 +248,9 @@ mod app;
 mod dialogs;
 mod jailbreak;
 mod skuycode;
-mod usage_reset;
-#[cfg(not(target_arch = "wasm32"))]
-mod usage_reset_worker;
-#[cfg(not(target_arch = "wasm32"))]
-mod usage_probe;
 #[cfg(not(target_arch = "wasm32"))]
 mod rotation_guard;
-#[cfg(not(target_arch = "wasm32"))]
-mod skuycode_version;
-#[cfg(not(target_arch = "wasm32"))]
-mod skuycode_updater;
-mod skuycode_router;
+mod usage;
 mod exports;
 mod kernel;
 mod plugin_host;
@@ -511,7 +502,7 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn run_native() {
     // Short-lived Reset usage worker: runs in its own console/session, exits before runtime init.
-    if usage_reset_worker::run_if_asked() {
+    if usage::reset_worker::run_if_asked() {
         return;
     }
     // Short-lived Windows self-trampoline for detached server spawning: exits before any runtime init.

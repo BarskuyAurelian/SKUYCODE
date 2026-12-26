@@ -263,11 +263,11 @@ pub fn build() -> Kernel<App> {
     b.with_feature(&crate::skuycode::Library);
     b.with_feature(&crate::jailbreak::JailbreakFeature);
     #[cfg(not(target_arch = "wasm32"))]
-    b.with_feature(&crate::usage_reset::UsageResetFeature);
+    b.with_feature(&crate::usage::reset::UsageResetFeature);
     #[cfg(not(target_arch = "wasm32"))]
-    b.with_feature(&crate::skuycode_router::EgressFeature);
+    b.with_feature(&crate::skuycode::router::EgressFeature);
     #[cfg(not(target_arch = "wasm32"))]
-    b.with_feature(&crate::skuycode_updater::UpdaterFeature);
+    b.with_feature(&crate::skuycode::updater::UpdaterFeature);
     b.with_feature(&crate::background_notice::BackgroundNoticeFeature);
     #[cfg(not(target_arch = "wasm32"))]
     b.with_feature(&crate::sunset::SunsetFeature);

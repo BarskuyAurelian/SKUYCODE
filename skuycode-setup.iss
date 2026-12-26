@@ -1,12 +1,12 @@
 [Setup]
 AppName=SKUYCODE
-AppVersion=0.8.0
+AppVersion=0.9.0
 AppPublisher=BarskuyAurelian
 AppPublisherURL=https://github.com/BarskuyAurelian/SKUYCODE
 DefaultDirName={localappdata}\Programs\SKUYCODE
 DefaultGroupName=SKUYCODE
 OutputDir=userdesktop
-OutputBaseFilename=SKUYCODE-Setup-0.8.0
+OutputBaseFilename=SKUYCODE-Setup-0.9.0
 SetupIconFile=apps\desktop\assets\icon.ico
 Compression=lzma2
 SolidCompression=yes

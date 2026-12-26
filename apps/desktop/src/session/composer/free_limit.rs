@@ -349,7 +349,7 @@ pub(crate) fn panel(s: &App, p: &Pal) -> El {
                 .justify_end()
                 .center_y()
                 .gap(6.0)
-                .child(crate::usage_reset::button(s, p))
+                .child(crate::usage::reset::button(s, p))
                 .child(connect),
         )
 }

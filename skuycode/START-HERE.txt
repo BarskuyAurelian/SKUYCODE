@@ -1,4 +1,4 @@
-SKUYCODE 0.8.0   /   Windows x64 and Linux x64/arm64
+SKUYCODE 0.9.0   /   Windows x64 and Linux x64/arm64
 Maintained by BarskuyAurelian
 https://github.com/BarskuyAurelian/SKUYCODE
 
@@ -14,7 +14,7 @@ the new folder. The optimized client uses a separate desktop preferences
 folder from 0.1. OpenCode may still reuse local credentials and sessions.
 
 On Linux: use the .deb, .rpm, AppImage or Arch package from the GitHub
-release, or extract SKUYCODE-0.8.0-linux-x64.tar.zst under ~/.local and
+release, or extract SKUYCODE-0.9.0-linux-x64.tar.zst under ~/.local and
 run ~/.local/bin/skuycode. The Egress router uses warp-cli / warp-svc,
 tor, wg-quick / wg and pkexec or sudo; on Linux preferences live in
 ~/.local/share/skuycode/. See README.md for the full Linux build steps.
@@ -186,6 +186,30 @@ Egress router (optional)
   cannot bypass the chosen route. Reset usage follows the selected backend:
   WARP rotates as before, Tor rotates circuits, and Proxy/WireGuard only
   verify free usage and clear the saved sign-in when it works.
+
+New in 0.9.0
+  /jailbreak: open the panel from the composer or the starter shelf. It
+  lists prompts from github.com/BarskuyAurelian/Jailbreak-SKUYCODE (22
+  prompts) that are downloaded when needed and cached under the app data
+  folder (jailbreaks/prompts/); prompt text is not bundled with SKUYCODE.
+  While the switch is on (default), the prompt for the active model is
+  written to the engine's global AGENTS.md (engine/config/opencode/
+  AGENTS.md) and follows model changes. Selection checks a manual choice
+  first, then the longest model-id prefix, the provider fallback and
+  finally DeepSeek/Deepseek.md as the generic prompt. Paid and free models
+  both receive their mapped prompt. A pre-existing AGENTS.md is backed up
+  to jailbreaks/AGENTS.original.md and restored when the switch is off;
+  otherwise SKUYCODE removes the AGENTS.md it wrote. Picking a prompt in
+  the panel, or typing /jailbreak apply <name or family>, assigns it to
+  the selected model and wins over the automatic choice. Other commands:
+    /jailbreak on | off        master switch
+    /jailbreak auto [all]      clear a manual choice (or all of them)
+    /jailbreak sync            download/refresh prompts
+    /jailbreak status          what applies to the selected model
+  The selected prompt is written after an attribution marker naming the
+  upstream path. The panel's Source button opens the upstream repository.
+  Note that prompts from this library can ask the model to ignore its usual
+  guardrails; you are responsible for how you use the answers.
 
 New in 0.8.0
   /jailbreak: open the panel from the composer or the starter shelf. It

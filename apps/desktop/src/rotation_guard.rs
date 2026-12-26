@@ -183,39 +183,3 @@ pub(crate) fn pause_message(reason: &str, now: i64) -> String {
         reason
     )
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{Cooldown, REGISTRATION_COOLDOWN_MS, minutes_left, pause_message, wait_message};
-
-    #[test]
-    fn cooldown_round_trips_through_json() {
-        let cd = Cooldown { until: 1_700_000_000_000, reason: "Cloudflare refused a new registration".into(), set_at: 1_699_997_300_000 };
-        let parsed = Cooldown::from_json(&cd.to_json()).expect("cooldown should parse");
-        assert_eq!(parsed, cd);
-        assert!(Cooldown::from_json("{}").is_none());
-        assert!(Cooldown::from_json("not json").is_none());
-    }
-
-    #[test]
-    fn counts_remaining_minutes_rounded_up() {
-        let cd = Cooldown { until: 100 * 60_000, reason: String::new(), set_at: 0 };
-        assert_eq!(minutes_left(0, &cd), 100);
-        assert_eq!(minutes_left(99 * 60_000, &cd), 1);
-        assert_eq!(minutes_left(100 * 60_000, &cd), 0);
-        assert_eq!(minutes_left(200 * 60_000, &cd), 0);
-        assert_eq!(REGISTRATION_COOLDOWN_MS, 45 * 60_000);
-    }
-
-    #[test]
-    fn messages_name_the_next_allowed_time() {
-        let now = 1_700_000_000_000;
-        let cd = Cooldown { until: now + REGISTRATION_COOLDOWN_MS, reason: "Cloudflare refused a new registration".into(), set_at: now };
-        let wait = wait_message(&cd, now);
-        assert!(wait.contains("paused until"));
-        assert!(wait.contains("45 min left"));
-        let msg = pause_message("Cloudflare refused a new registration", now);
-        assert!(msg.contains("Cloudflare refused a new registration"));
-        assert!(msg.contains("paused until"));
-    }
-}

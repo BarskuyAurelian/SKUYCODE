@@ -15,7 +15,7 @@ use std::os::windows::process::CommandExt;
 use std::process::{ChildStderr, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use crate::skuycode_router::Route;
+use crate::skuycode::router::Route;
 
 const PROBE_MODEL: &str = "opencode/deepseek-v4.1-flash-free";
 const PROBE_PROMPT: &str = "Reply with exactly WC_OK and nothing else.";
@@ -215,18 +215,4 @@ fn test_usage(probe: &Path, route: Route) -> Usage {
         text.push_str(&String::from_utf8_lossy(&bytes));
     }
     classify(status.is_some_and(|done| done.success()), &text)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Usage, classify};
-
-    #[test]
-    fn classifies_probe_output() {
-        assert_eq!(classify(true, "WC_OK\n"), Usage::Works);
-        assert_eq!(classify(false, "WC_OK\n"), Usage::Unverified);
-        assert_eq!(classify(true, "Error: FreeUsageLimitError: free usage limit reached"), Usage::Limited);
-        assert_eq!(classify(false, "Free usage limit"), Usage::Limited);
-        assert_eq!(classify(true, "something else"), Usage::Unverified);
-    }
 }

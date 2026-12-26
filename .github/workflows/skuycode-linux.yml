@@ -78,7 +78,7 @@ jobs:
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             version="${GITHUB_REF_NAME#v}"
           else
-            version=$(sed -n 's/^pub(crate) const SKUYCODE_VERSION: &str = "\(.*\)";$/\1/p' apps/desktop/src/skuycode_version.rs)
+            version=$(sed -n 's/^pub(crate) const SKUYCODE_VERSION: &str = "\(.*\)";$/\1/p' apps/desktop/src/skuycode/version.rs)
           fi
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.+][0-9A-Za-z.+-]+)?$ ]] || { echo "::error::invalid version '$version'"; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"

@@ -165,7 +165,7 @@ fn fetch_latest_release() -> Result<Option<ReleaseInfo>, String> {
     let mut resp = agent
         .get(LATEST_API_URL)
         .header("Accept", "application/vnd.github+json")
-        .header("User-Agent", format!("SKUYCODE/{}", crate::skuycode_version::SKUYCODE_VERSION))
+        .header("User-Agent", format!("SKUYCODE/{}", crate::skuycode::version::SKUYCODE_VERSION))
         .call()
         .map_err(|e| format!("Could not reach GitHub: {e}"))?;
     let status = resp.status().as_u16();
@@ -188,7 +188,7 @@ fn fetch_latest_release() -> Result<Option<ReleaseInfo>, String> {
     }
     let tag = json["tag_name"].as_str().unwrap_or("").trim().to_owned();
     let version = tag.trim_start_matches(['v', 'V']).to_owned();
-    if version.is_empty() || !is_newer(&version, crate::skuycode_version::SKUYCODE_VERSION) {
+    if version.is_empty() || !is_newer(&version, crate::skuycode::version::SKUYCODE_VERSION) {
         return Ok(None);
     }
     let assets = json["assets"].as_array().ok_or_else(|| "Release has no downloadable assets.".to_owned())?;
@@ -212,7 +212,7 @@ fn fetch_latest_release() -> Result<Option<ReleaseInfo>, String> {
     let asset_size = asset["size"].as_u64();
     let html_url = json["html_url"]
         .as_str()
-        .unwrap_or(crate::skuycode_version::RELEASES_URL)
+        .unwrap_or(crate::skuycode::version::RELEASES_URL)
         .to_owned();
     let body = json["body"].as_str().unwrap_or("");
     Ok(Some(ReleaseInfo {
@@ -248,7 +248,7 @@ fn download_installer(release: &ReleaseInfo, tx_ev: &mpsc::Sender<Event>) -> Res
     );
     let mut resp = agent
         .get(&release.asset_url)
-        .header("User-Agent", format!("SKUYCODE/{}", crate::skuycode_version::SKUYCODE_VERSION))
+        .header("User-Agent", format!("SKUYCODE/{}", crate::skuycode::version::SKUYCODE_VERSION))
         .call()
         .map_err(|e| format!("Download failed: {e}"))?;
     let status = resp.status().as_u16();
@@ -315,7 +315,7 @@ fn launch_installer_and_relaunch(installer: &Path) -> Result<(), String> {
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let current_exe = std::env::current_exe().ok();
-    let restart_exe = crate::skuycode_version::default_install_exe()
+    let restart_exe = crate::skuycode::version::default_install_exe()
         .filter(|p| p.parent().is_some_and(|d| d.exists()))
         .or(current_exe)
         .ok_or_else(|| "Could not determine SKUYCODE executable path.".to_owned())?;
@@ -451,7 +451,7 @@ fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
                         if manual {
                             toast = Some((
                                 "Up to date",
-                                format!("SKUYCODE {} is the latest version.", crate::skuycode_version::SKUYCODE_VERSION),
+                                format!("SKUYCODE {} is the latest version.", crate::skuycode::version::SKUYCODE_VERSION),
                             ));
                         }
                     }
@@ -542,7 +542,7 @@ fn modal(s: &App, p: &Pal) -> El {
 
     match state {
         State::Available { release, .. } => {
-            let current = crate::skuycode_version::SKUYCODE_VERSION;
+            let current = crate::skuycode::version::SKUYCODE_VERSION;
             let size_note = release
                 .asset_size
                 .map(|b| format!(" · {}", format_mb(b)))
