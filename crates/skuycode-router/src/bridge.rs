@@ -62,7 +62,7 @@ impl SocksBridge {
             password: password.map(str::to_owned),
         });
         thread::Builder::new()
-            .name("skuycode-egress-bridge".into())
+            .name("skuycode-router-bridge".into())
             .spawn(move || {
                 while !stop_thread.load(Ordering::Relaxed) {
                     match listener.accept() {
@@ -72,7 +72,7 @@ impl SocksBridge {
                             let _ = stream.set_nonblocking(false);
                             let upstream = Arc::clone(&upstream);
                             let _ = thread::Builder::new()
-                                .name("skuycode-egress-bridge-conn".into())
+                                .name("skuycode-router-bridge-conn".into())
                                 .spawn(move || {
                                     let _ = handle_client(stream, &upstream);
                                 });
@@ -137,7 +137,7 @@ fn handle_client(mut client: TcpStream, upstream: &Upstream) -> io::Result<()> {
         };
         let _ = client.set_read_timeout(None);
         let _ = client.set_write_timeout(None);
-        client.write_all(b"HTTP/1.1 200 Connection Established\r\nProxy-Agent: skuycode-egress-bridge\r\n\r\n")?;
+        client.write_all(b"HTTP/1.1 200 Connection Established\r\nProxy-Agent: skuycode-router-bridge\r\n\r\n")?;
         if !rest.is_empty() {
             remote.write_all(&rest)?;
         }
@@ -200,7 +200,7 @@ fn relay(client: TcpStream, remote: TcpStream) {
     let mut client_write = client;
     let mut remote_write = remote;
     let up = thread::Builder::new()
-        .name("skuycode-egress-bridge-up".into())
+        .name("skuycode-router-bridge-up".into())
         .spawn(move || {
             let _ = io::copy(&mut client_read, &mut remote_write);
             let _ = remote_write.shutdown(Shutdown::Write);

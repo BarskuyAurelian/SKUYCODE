@@ -4,7 +4,7 @@
 #   packaging/linux/package-skuycode-linux.sh <skuycode-binary> <output-directory>
 #
 # Environment:
-#   OPENCODE_RUNE_VERSION    version the binary was built with (required, e.g. 0.9.0)
+#   OPENCODE_RUNE_VERSION    version the binary was built with (required, e.g. 1.9.0)
 #   SKUYCODE_CLI_DIR             directory holding a fetched Linux `opencode-cli` and
 #                            `opencode-cli.version`; when unset, scripts/fetch-cli.mjs downloads
 #                            the pinned OpenCode CLI 2.6.3 into the package
@@ -139,7 +139,7 @@ cat > "$root/usr/$desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
 Name=SKUYCODE
-Comment=AI coding agent desktop client with Egress IP rotation
+Comment=AI coding agent desktop client with SkuyRouter WARP and Proxy routing
 Exec=/usr/bin/skuycode %u
 Icon=skuycode
 StartupWMClass=opencode-rune
@@ -264,11 +264,12 @@ Priority: optional
 Installed-Size: $installed_size
 Depends: libc6, libfontconfig1, libxkbcommon0, libwayland-client0, libx11-6, libdbus-1-3
 Recommends: xdg-utils
-Suggests: cloudflare-warp, tor, wireguard-tools, pkexec
+Suggests: cloudflare-warp, polkit
 Description: SKUYCODE desktop client
  SKUYCODE is an independent MIT-licensed desktop client for OpenCode with
- an Egress router (Cloudflare WARP, proxy, Tor, WireGuard), free usage reset
- and /jailbreak prompts written to AGENTS.md for the active model.
+ SkuyRouter (Cloudflare WARP and Proxy Pool routing with combined free-usage
+ recovery), usage reset and /jailbreak prompts written to AGENTS.md for the
+ active model.
 EOF
 chmod 0644 "$root/DEBIAN/control"
 dpkg-deb -Zxz --root-owner-group --build "$root" "$stem.deb" >/dev/null
@@ -307,12 +308,13 @@ BuildArch: $rpm_arch
 AutoReqProv: no
 Requires: glibc, fontconfig, libxkbcommon, libwayland-client, libX11, dbus-libs
 Recommends: xdg-utils
-Suggests: cloudflare-warp, tor, wireguard-tools, polkit
+Suggests: cloudflare-warp, polkit
 
 %description
-SKUYCODE is an independent MIT-licensed desktop client for OpenCode with an
-Egress router (Cloudflare WARP, proxy, Tor, WireGuard), free usage reset and
-/jailbreak prompts written to AGENTS.md for the active model.
+SKUYCODE is an independent MIT-licensed desktop client for OpenCode with
+SkuyRouter (Cloudflare WARP and Proxy Pool routing with combined free-usage
+recovery), usage reset and /jailbreak prompts written to AGENTS.md for the
+active model.
 
 %install
 mkdir -p "%{buildroot}"

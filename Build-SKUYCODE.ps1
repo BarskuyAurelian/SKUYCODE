@@ -11,7 +11,7 @@ try {
     $env:OPENCODE_RUNE_WINDOW_TITLE = 'SKUYCODE'
     $env:OPENCODE_RUNE_BUNDLE_ID = 'dev.skuycode.app'
     $env:OPENCODE_RUNE_URL_SCHEME = 'skuycode'
-    $env:OPENCODE_RUNE_VERSION = '0.9.0'
+    $env:OPENCODE_RUNE_VERSION = '1.9.0'
     if (-not $env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR = Join-Path $root 'target' }
     $target = 'x86_64-pc-windows-msvc'
     $profile = if ($Optimized) { 'release-quick' } else { 'dev-fast' }

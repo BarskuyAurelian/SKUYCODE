@@ -64,7 +64,7 @@ members = [
     "crates/terminal",
     "crates/update-delta",
     "crates/ureq-web",
-    "crates/skuycode-egress",
+    "crates/skuycode-router",
     "crates/win-install",
 ]
 exclude = ["apps/browser-engine", "apps/office-engine", "crates/office-preview"]

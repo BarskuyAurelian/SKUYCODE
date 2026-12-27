@@ -1,10 +1,11 @@
-//! Shared registration cooldown for IP rotation.
+//! Shared WARP registration cooldown.
 //!
 //! Cloudflare rate-limits `warp-cli registration new` after a handful of resets. When a new
-//! registration is refused, every rotation path (in-app WARP/Tor Rotate, automatic rotation,
-//! Reset usage and the Windows reset worker) stops immediately and waits for the same deadline
-//! instead of hammering Cloudflare. The deadline is persisted under the SKUYCODE data folder so it
-//! survives the reset worker closing and reopening the app.
+//! WARP registration is refused, WARP registration paths (in-app WARP Rotate, combined automatic
+//! recovery, Reset usage and the Windows/Linux reset worker) stop asking Cloudflare for a new
+//! registration until the same deadline. Proxy Pool exits do not register with Cloudflare, so
+//! Proxy recovery keeps running during the cooldown. The deadline is persisted under the SKUYCODE
+//! data folder so it survives the reset worker closing and reopening the app.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -99,8 +100,13 @@ pub(crate) fn active(now: i64) -> Option<Cooldown> {
     }
 }
 
-/// Pauses rotation for [`REGISTRATION_COOLDOWN_MS`] from `now` and persists the deadline.
+/// Pauses WARP registration for [`REGISTRATION_COOLDOWN_MS`] from `now` and persists the
+/// deadline. An unexpired cooldown already in effect is preserved (with its original reason)
+/// instead of being extended or reworded.
 pub(crate) fn pause(reason: &str, now: i64) -> Cooldown {
+    if let Some(existing) = active(now) {
+        return existing;
+    }
     let cooldown = Cooldown {
         until: now.saturating_add(REGISTRATION_COOLDOWN_MS),
         reason: reason.trim().to_owned(),
@@ -168,18 +174,6 @@ pub(crate) fn wait_message(cooldown: &Cooldown, now: i64) -> String {
         "IP rotation is paused until {} ({} left) because {}.",
         time_label(cooldown.until),
         minutes_text(minutes_left(now, cooldown)),
-        reason
-    )
-}
-
-/// Message right after Cloudflare refused a new registration at `now`.
-pub(crate) fn pause_message(reason: &str, now: i64) -> String {
-    let until = now.saturating_add(REGISTRATION_COOLDOWN_MS);
-    let reason = if reason.trim().is_empty() { REGISTRATION_REFUSED } else { reason.trim() };
-    format!(
-        "IP rotation is paused until {} ({}) because {}.",
-        time_label(until),
-        minutes_text(REGISTRATION_COOLDOWN_MS / 60_000),
         reason
     )
 }

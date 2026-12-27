@@ -22,7 +22,7 @@
 
 ## Overview
 
-**SKUYCODE** is a native desktop client powered by Rust, the Rune GPU UI framework, and the bundled OpenCode v2 service (`opencode-cli`). It provides a fast coding workspace with integrated file browsing, diffs, terminal, browser pane, connectors, custom task guides, egress routing, and automatic GitHub Releases updates.
+**SKUYCODE** is a native desktop client powered by Rust, the Rune GPU UI framework, and the bundled OpenCode v2 service (`opencode-cli`). It provides a fast coding workspace with integrated file browsing, diffs, terminal, browser pane, connectors, custom task guides, SkuyRouter routing, and automatic GitHub Releases updates.
 
 Maintained by **BarskuyAurelian** — [github.com/BarskuyAurelian/SKUYCODE](https://github.com/BarskuyAurelian/SKUYCODE).
 
@@ -42,14 +42,14 @@ Maintained by **BarskuyAurelian** — [github.com/BarskuyAurelian/SKUYCODE](http
 
 ### Automatic Updates
 - **In-App GitHub Releases Updater** — SKUYCODE automatically checks `https://github.com/BarskuyAurelian/SKUYCODE/releases/latest` shortly after launch and every 6 hours.
-- **One-Click Update Modal** — when a newer release (`v0.8.1`, `v0.9.0`, etc.) is published, a compact modal appears with release notes and an **Update SKUYCODE** button.
+- **One-Click Update Modal** — when a newer release (`v1.8.0`, `v1.9.0`, etc.) is published, a compact modal appears with release notes and an **Update SKUYCODE** button.
 - **Verified Silent Upgrade** — downloads `SKUYCODE-Setup-<version>.exe` with live progress, verifies its SHA-256 checksum when listed in the release notes, upgrades in place, and restarts SKUYCODE automatically.
-- **Manual Check Anytime** — run **Check for SKUYCODE updates** from the Command Palette or click **Check updates** in the Egress dialog footer.
+- **Manual Check Anytime** — run **Check for SKUYCODE updates** from the Command Palette or click **Check updates** in the SkuyRouter dialog footer.
 
-### Egress Routing & Connectivity
-- **Multi-Backend Egress Router** — route the bundled engine's traffic through **Cloudflare WARP** (local proxy `127.0.0.1:40000`), a custom **HTTP(S) / SOCKS5 proxy** (via the zero-dependency `crates/skuycode-egress` loopback bridge), **Tor** (SOCKS + ControlPort rotation), or **WireGuard** (full-tunnel `.conf`).
-- **Route Health Watchdog & Diagnostics** — checks active route reachability continuously, verifies tunnels with a real Cloudflare trace probe, and offers redacted one-click diagnostics copy.
-- **Usage Reset Worker** — built-in recovery worker for rotatable backends (WARP / Tor) with backoff, cooldown tracking, and automatic session resume.
+### SkuyRouter Routing & Connectivity
+- **Two Backends, One Combined Recovery Pool** — route the bundled engine's traffic through **Cloudflare WARP** (local proxy `127.0.0.1:40000`) or the **Proxy Pool** (your own HTTP(S) / SOCKS5 list or Auto Proxy Pool fetched and verified on demand, via the zero-dependency `crates/skuycode-router` loopback bridge). Manual Proxy credentials are stored in the OS keyring, never in JSON or logs. WARP and Proxy work together for free-usage recovery: when one exit is exhausted or rate-limited, SkuyRouter tries the other without replacing your composer while a recovery exit remains.
+- **Explicit State Machine & Fail-Closed Routing** — SkuyRouter verifies the selected route with a real Cloudflare trace before turning routing on, falls back to a loopback sentinel (`127.0.0.1:9`) instead of silently going direct when a route dies, and offers Repair / Reconnect actions with redacted one-click diagnostics copy.
+- **Strict Free-Usage Probe & Combined Usage Reset** — checks the default free models through the bundled CLI on a throwaway profile, honors the shared 45-minute Cloudflare WARP registration cooldown while Proxy Pool exits keep rotating, and clears only the saved free-tier sign-in after verified success (other providers stay signed in; backups are kept under `%APPDATA%\skuycode\backups\`).
 
 ### Prompt Profiles (`/jailbreak`)
 - Applies to every model: writes a model-matched prompt from `https://github.com/BarskuyAurelian/Jailbreak-SKUYCODE.git` to the engine's global `AGENTS.md` (`<data>/engine/config/opencode/AGENTS.md`) and updates it automatically when the active model changes.
@@ -62,7 +62,7 @@ Maintained by **BarskuyAurelian** — [github.com/BarskuyAurelian/SKUYCODE](http
 ## Installation
 
 ### Windows x64 (Recommended)
-1. Download **`SKUYCODE-Setup-0.9.0.exe`** from the [Releases page](https://github.com/BarskuyAurelian/SKUYCODE/releases/latest).
+1. Download **`SKUYCODE-Setup-1.9.0.exe`** from the [Releases page](https://github.com/BarskuyAurelian/SKUYCODE/releases/latest).
 2. Run the installer and follow the prompts (no administrator rights required; installs to `%LOCALAPPDATA%\Programs\SKUYCODE`).
 3. Launch **SKUYCODE** from the Start menu or Desktop shortcut.
 
@@ -74,7 +74,7 @@ Linux packages (`.tar.zst`, `.deb`, `.rpm`, `.AppImage`) can be built with `Buil
 
 ```bash
 # Example: extract portable XDG tarball
-tar -I zstd -xf SKUYCODE-0.9.0-linux-x64.tar.zst -C ~/.local
+tar -I zstd -xf SKUYCODE-1.9.0-linux-x64.tar.zst -C ~/.local
 ~/.local/bin/skuycode
 ```
 
@@ -93,7 +93,7 @@ makepkg -si
 | --- | --- |
 | App Install | `%LOCALAPPDATA%\Programs\SKUYCODE\SKUYCODE.exe` |
 | App Data & Database | `%APPDATA%\skuycode\` |
-| Egress Config | `%APPDATA%\skuycode\egress.json` |
+| SkuyRouter Config | `%APPDATA%\skuycode\skuyrouter.json` (legacy `egress.json` is migrated once; proxy credentials stay in the OS keyring) |
 | Connectors Credentials | `%LOCALAPPDATA%\SKUYCODE\Connect\` |
 | Desktop Logs | `%LOCALAPPDATA%\skuycode\Logs\` |
 | Custom Instructions | `SKUYCODE.profile.md` (next to `SKUYCODE.exe`, UTF-8, ≤ 16 KiB) |
@@ -140,7 +140,7 @@ To compile the Windows setup installer:
 ```powershell
 & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" .\skuycode-setup.iss
 ```
-Output is written to `userdesktop\SKUYCODE-Setup-0.9.0.exe`.
+Output is written to `userdesktop\SKUYCODE-Setup-1.9.0.exe`.
 
 ### Build Linux Packages
 Install the native dependencies (`clang`, `cmake`, `pkg-config`, `nasm`, `libfontconfig1-dev`, `libxkbcommon-dev`, `libwayland-dev`, `libx11-dev`, `libxcb1-dev`, `libdbus-1-dev`, `libudev-dev`, `libssl-dev`, `rpm`, `squashfs-tools`, `zstd`, `binutils`), then run:
@@ -160,7 +160,7 @@ To ship an update to every installed SKUYCODE user:
 
 1. Bump `SKUYCODE_VERSION` in [`apps/desktop/src/skuycode/version.rs`](apps/desktop/src/skuycode/version.rs), `OPENCODE_RUNE_VERSION` in [`Build-SKUYCODE.ps1`](Build-SKUYCODE.ps1), and `AppVersion` / `OutputBaseFilename` in [`skuycode-setup.iss`](skuycode-setup.iss).
 2. Rebuild with `.\Build-SKUYCODE.ps1 -Optimized` and compile `skuycode-setup.iss`.
-3. Create a GitHub Release tagged `v<version>` (e.g., `v0.9.0`), upload `SKUYCODE-Setup-<version>.exe`, and include `SHA-256: <hash>` in the release notes.
+3. Create a GitHub Release tagged `v<version>` (e.g., `v1.9.0`), upload `SKUYCODE-Setup-<version>.exe`, and include `SHA-256: <hash>` in the release notes.
 4. Installed copies automatically detect the new release, show the **SKUYCODE Update** modal, download & verify the installer, upgrade in place, and restart.
 
 ---
@@ -169,12 +169,12 @@ To ship an update to every installed SKUYCODE user:
 
 ```text
 apps/desktop/             Main Rust desktop application (`opencode-desktop`)
-apps/desktop/src/skuycode/   Home shelf, wordmark, Egress router, version & auto-updater
+apps/desktop/src/skuycode/   Home shelf, wordmark, SkuyRouter, version & auto-updater
 apps/desktop/src/skuycode/provision/   First-run skills, MCP servers, runtimes and Superpowers setup
-apps/desktop/src/skuycode/router/worker/   WARP / route / probe / bridge worker modules
+apps/desktop/src/skuycode/router/worker/   WARP / Proxy Pool / recovery / route / probe worker modules
 apps/desktop/src/usage/    Usage probe and Reset usage worker modules
 apps/desktop/src/jailbreak/   Prompt library panel, matching, AGENTS.md sync and state
-crates/skuycode-egress/   Zero-dependency proxy/SOCKS5/Tor/WireGuard helper crate
+crates/skuycode-router/   Zero-dependency proxy/SOCKS5 URL parsing, loopback bridge and validation helper crate
 crates/opencode-*/        Core runtime, UI, storage, i18n, and plugin crates
 features/                 Modular UI/feature crates (settings, review, files, terminal, ...)
 skuycode/                 SKUYCODE Connect (Go), skills, bundled Word/Office sources, profile template, SVG mark, docs

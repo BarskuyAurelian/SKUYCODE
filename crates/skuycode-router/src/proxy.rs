@@ -67,7 +67,7 @@ impl ProxySpec {
             Some(index) => {
                 let raw = &trimmed[..index];
                 let scheme = ProxyScheme::parse(raw).ok_or_else(|| {
-                    format!("Unsupported proxy scheme '{raw}' (use http, https, socks5 or socks5h).")
+                    "Unsupported proxy scheme (use http, https, socks5 or socks5h).".to_owned()
                 })?;
                 (scheme, &trimmed[index + 3..])
             }
@@ -136,6 +136,15 @@ impl ProxySpec {
     /// Canonical proxy URL including credentials (percent-encoded), for env vars and clients.
     pub fn url(&self) -> String {
         format!("{}://{}{}", self.scheme.as_str(), self.userinfo(true), self.authority())
+    }
+
+    /// Canonical proxy URL without credentials (`scheme://host:port`), safe to persist and log.
+    pub fn bare_url(&self) -> String {
+        format!("{}://{}", self.scheme.as_str(), self.authority())
+    }
+
+    pub fn has_credentials(&self) -> bool {
+        self.username.is_some() || self.password.is_some()
     }
 
     /// Canonical proxy URL with any password masked as `***`, safe for UI and logs.

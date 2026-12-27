@@ -9,16 +9,14 @@
 # tarball, which ships the desktop binary and the bundled OpenCode CLI 2.6.3.
 #
 # Optional runtime tools (install with pacman or an AUR helper):
-#   cloudflare-warp-bin   Cloudflare WARP backend for the Egress router (AUR; `yay -S cloudflare-warp-bin`)
-#   tor                   Tor backend (SOCKS 9050 + control port rotation)
-#   wireguard-tools       WireGuard backend (`wg-quick`)
-#   polkit                graphical/sudo elevation prompts for WARP repair and WireGuard tunnels
+#   cloudflare-warp-bin   Cloudflare WARP backend for SkuyRouter (AUR; `yay -S cloudflare-warp-bin`)
+#   polkit                graphical/sudo elevation prompts for WARP repair and restarting warp-svc
 #   xdg-utils             opening sign-in links in the default browser
 
 pkgname=skuycode
-pkgver=0.8.0
+pkgver=1.9.0
 pkgrel=1
-pkgdesc='Desktop client for OpenCode with Egress IP rotation, usage reset and /jailbreak profiles'
+pkgdesc='Desktop client for OpenCode with SkuyRouter WARP/Proxy routing, usage reset and /jailbreak profiles'
 arch=('x86_64')
 url='https://github.com/BarskuyAurelian/SKUYCODE'
 license=('MIT')
@@ -33,18 +31,17 @@ depends=(
   'desktop-file-utils'
 )
 optdepends=(
-  'cloudflare-warp-bin: Cloudflare WARP backend for the Egress router'
-  'tor: Tor backend for the Egress router'
-  'wireguard-tools: WireGuard backend for the Egress router'
-  'polkit: pkexec prompts to restart warp-svc and start WireGuard tunnels'
+  'cloudflare-warp-bin: Cloudflare WARP backend for SkuyRouter'
+  'polkit: pkexec prompts to restart warp-svc and repair WARP'
   'xdg-utils: open sign-in links in the default browser'
 )
 provides=('skuycode')
 conflicts=('skuycode-bin' 'skuycode-git')
 options=('!strip' '!debug')
 source=("skuycode-${pkgver}.tar.zst::${url}/releases/download/v${pkgver}/SKUYCODE-${pkgver}-linux-x64.tar.zst")
-# SHA-256 of SKUYCODE-0.8.0-linux-x64.tar.zst, matching SHA256SUMS on the v0.8.0 release.
-sha256sums=('2612c5ef299f94bef0a530e99562a49dce14f3f701b8f1d71589a0bcf6259761')
+# SKIP until the v1.9.0 release is published: replace with the SHA-256 of
+# SKUYCODE-1.9.0-linux-x64.tar.zst from SHA256SUMS on the v1.9.0 release.
+sha256sums=('SKIP')
 
 package() {
   # The release tarball holds `bin/` and `share/` at its root (an XDG prefix for ~/.local, or the

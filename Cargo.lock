@@ -3200,7 +3200,7 @@ dependencies = [
  "serde_json",
  "session-view",
  "sha2",
- "skuycode-egress",
+ "skuycode-router",
  "terminal",
  "toml_edit",
  "ureq",
@@ -6067,7 +6067,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "skuycode-egress"
+name = "skuycode-router"
 version = "0.1.0"
 
 [[package]]

@@ -54,43 +54,34 @@ pub(crate) fn sentence(text: &str) -> String {
     }
 }
 
-/// Which way a probe leaves this machine: through WARP's local proxy or directly (where WARP in
-/// a system-wide mode still carries the traffic, confirmed by the trace's `warp=` field).
+/// Which way a probe leaves this machine: through WARP's local proxy, a SOCKS bridge, or an
+/// external Proxy Pool exit URL.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Route {
     /// Loopback HTTP proxy (WARP's local proxy or SKUYCODE's SOCKS bridge).
     Proxy(u16),
-    /// Direct connection (or system-wide WireGuard tunnel).
-    Direct,
     /// External HTTP(S) proxy URL (may embed credentials; never print it raw).
     Url(String),
 }
 
 /// First choice: probe in-process with ureq. With a proxy this works even when `curl.exe` is
-/// missing or inherited proxy variables point somewhere else; `Direct` clears any proxy.
+/// missing or inherited proxy variables point somewhere else.
 pub(crate) fn probe_ureq(route: &Route, timeout: Duration) -> Result<Trace, String> {
     let base = net_trust::agent_config()
         .timeout_global(Some(timeout))
         .http_status_as_error(false)
         .max_redirects(0);
     let proxy_url = match route {
-        Route::Proxy(port) => Some(format!("http://127.0.0.1:{port}")),
-        Route::Url(url) => Some(url.clone()),
-        Route::Direct => None,
+        Route::Proxy(port) => format!("http://127.0.0.1:{port}"),
+        Route::Url(url) => url.clone(),
     };
-    let config = match proxy_url {
-        Some(url) => {
-            let proxy = ureq::Proxy::new(&url)
-                .map_err(|err| format!("invalid proxy address: {}", brief(&err.to_string())))?;
-            base.proxy(Some(proxy))
-        }
-        None => base.proxy(None),
-    };
-    let agent = net_trust::build_agent(config.build());
+    let proxy = ureq::Proxy::new(&proxy_url)
+        .map_err(|err| format!("invalid proxy address: {}", brief(&err.to_string())))?;
+    let agent = net_trust::build_agent(base.proxy(Some(proxy)).build());
     let mut response = agent
         .get(TRACE_URL)
         .header("Accept", "text/plain")
-        .header("User-Agent", "skuycode-egress-probe")
+        .header("User-Agent", "skuycode-router-probe")
         .call()
         .map_err(|err| brief(&err.to_string()))?;
     let status = response.status().as_u16();
@@ -133,8 +124,7 @@ pub(crate) fn with_stderr(reason: String, stderr: &str) -> String {
     }
 }
 
-/// Fallback probe through curl, with every inherited proxy variable removed so only `-x` is used
-/// (or nothing at all for a direct probe).
+/// Fallback probe through curl, with every inherited proxy variable removed so only `-x` is used.
 pub(crate) fn probe_curl(route: &Route, scheme: &str, timeout: Duration) -> Result<Trace, String> {
     let secs = timeout.as_secs_f64().ceil().clamp(1.0, 30.0) as u64;
     let mut command = hidden_command(curl_program());
@@ -157,10 +147,7 @@ pub(crate) fn probe_curl(route: &Route, scheme: &str, timeout: Duration) -> Resu
         "--connect-timeout".into(),
         secs.min(4).to_string(),
         "--noproxy".into(),
-        match route {
-            Route::Proxy(_) | Route::Url(_) => String::new(),
-            Route::Direct => "*".into(),
-        },
+        String::new(),
     ];
     match route {
         Route::Proxy(port) => {
@@ -171,11 +158,10 @@ pub(crate) fn probe_curl(route: &Route, scheme: &str, timeout: Duration) -> Resu
             args.push("-x".into());
             args.push(url.clone());
         }
-        Route::Direct => {}
     }
     args.extend([
         "-H".into(),
-        "User-Agent: skuycode-egress-probe".into(),
+        "User-Agent: skuycode-router-probe".into(),
         "-w".into(),
         "\n__skuycode_http=%{http_code}__".into(),
         TRACE_URL.into(),
@@ -234,7 +220,6 @@ pub(crate) fn probe_route(route: Route, deadline: Instant, max_each: Duration) -
     let curls: &[(&str, &str)] = match route {
         Route::Proxy(_) => &[("http", "curl over HTTP proxy"), ("socks5h", "curl over SOCKS5 proxy")],
         Route::Url(_) => &[("", "curl over the configured proxy")],
-        Route::Direct => &[("", "curl direct")],
     };
     for &(scheme, label) in curls {
         if let Some(timeout) = attempt_timeout(deadline, max_each) {
@@ -295,10 +280,6 @@ pub(crate) fn verify_with(route: Route, budget: Duration, max_each: Duration, re
                     ),
                     Route::Url(_) => format!(
                         "Traffic reached the configured proxy but not Cloudflare WARP (warp={}).",
-                        if found.warp.is_empty() { "missing" } else { &found.warp }
-                    ),
-                    Route::Direct => format!(
-                        "Traffic reached the internet without Cloudflare WARP (warp={}).",
                         if found.warp.is_empty() { "missing" } else { &found.warp }
                     ),
                 };

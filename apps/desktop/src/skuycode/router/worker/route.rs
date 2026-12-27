@@ -1,15 +1,5 @@
 use super::*;
 
-/// The route traffic currently takes: WARP's local proxy only when WARP is in proxy mode, is
-/// connected and the port is accepting connections; otherwise the direct path.
-pub(crate) fn current_route(cli: Option<&Path>) -> Route {
-    let Some(cli) = cli else { return Route::Direct };
-    match warp_mode(cli) {
-        Some(WarpMode::Proxy(port)) if warp_connected(cli) && super::proxy_listening(port) => Route::Proxy(port),
-        _ => Route::Direct,
-    }
-}
-
 /// Connects WARP and waits until it reports Connected. Retries the connect command once after a
 /// short pause because the daemon can briefly refuse it.
 pub(crate) fn connect_warp(cli: &Path) -> Result<(), String> {

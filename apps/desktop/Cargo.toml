@@ -124,9 +124,9 @@ rune-mac.workspace = true
 rune-notify.workspace = true
 rune-psychoscript = { workspace = true, features = ["runtime", "compiler", "serde"] }
 ureq = { workspace = true, features = ["rustls"] }
-# Zero-dependency egress helpers: proxy URL parsing, the loopback SOCKS5 bridge, WireGuard
-# config validation and the Tor control-port client used by the Egress router.
-skuycode-egress = { path = "../../crates/skuycode-egress" }
+# Zero-dependency router helpers: proxy URL parsing and the loopback SOCKS5 bridge used by
+# SkuyRouter.
+skuycode-router = { path = "../../crates/skuycode-router" }
 # The build's identity everywhere; its install, uninstall and update registration on Windows.
 win-install = { path = "../../crates/win-install" }
 

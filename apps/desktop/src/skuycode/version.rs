@@ -5,8 +5,7 @@
 use std::path::{Path, PathBuf};
 
 /// The SKUYCODE version in this source tree.
-pub(crate) const SKUYCODE_VERSION: &str = "0.9.0";
-pub(crate) const GITHUB_URL: &str = "https://github.com/BarskuyAurelian/SKUYCODE";
+pub(crate) const SKUYCODE_VERSION: &str = "1.9.0";
 pub(crate) const RELEASES_URL: &str = "https://github.com/BarskuyAurelian/SKUYCODE/releases/latest";
 
 /// The version compiled into this executable (`OPENCODE_RUNE_VERSION` or the crate version).

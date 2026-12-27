@@ -8,8 +8,8 @@ use serde_json::Value;
 
 use super::{
     Backend, Job, Msg, Outcome, Prefs, ProxySpec, Report, TRUSTED_ETHERNET, TRUSTED_WIFI,
-    address_listening, ensure_socks_proxy_bridge, ensure_tor_bridge, prefs_path, proxy_listening,
-    stop_bridges, trusted_mask_label,
+    ensure_socks_proxy_bridge, prefs_path, proxy_listening, proxy_pool_configured, stop_bridges,
+    trusted_mask_label,
 };
 use crate::rotation_guard;
 use crate::usage::probe::{self as usage_probe, Usage};
@@ -34,9 +34,9 @@ pub(super) fn run_job(job: Job, prefs: Prefs, step: &dyn Fn(Msg)) -> Outcome {
         Job::Install => job_install(prefs, step),
         Job::Repair => job_repair(prefs, step),
         Job::Enable => job_enable(prefs, step),
-        Job::Deactivate { restore_trusted, wireguard } => {
-            job_deactivate(&prefs, step, restore_trusted, wireguard)
-        }
+        Job::PoolVerify { text } => job_pool_verify(&prefs, &text, step),
+        Job::PoolFetch => job_pool_fetch(&prefs, step),
+        Job::Deactivate { restore_trusted } => job_deactivate(&prefs, step, restore_trusted),
     }
 }
 
@@ -48,7 +48,6 @@ fn fail_outcome(summary: impl Into<String>, report: Option<Report>) -> Outcome {
         restart_engine: false,
         enable_routing: false,
         trusted_changed: 0,
-        wireguard: None,
     }
 }
 
@@ -124,13 +123,16 @@ pub(crate) fn resolve_cli() -> Option<PathBuf> {
 
 mod backends;
 mod jobs;
+pub(crate) mod pool;
 mod probe;
+mod recovery;
 mod route;
 mod tunnels;
 mod warp;
 
 pub(crate) use backends::*;
 pub(crate) use jobs::*;
+pub(crate) use pool::*;
 pub(crate) use probe::*;
 pub(crate) use route::*;
 pub(crate) use tunnels::*;

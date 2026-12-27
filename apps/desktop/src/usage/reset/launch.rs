@@ -39,7 +39,6 @@ fn spawn_windows(s: &App) -> Result<(), String> {
     let cwd = std::env::current_dir().map_err(|e| format!("Could not locate the working directory: {e}"))?;
     let restart_args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     let probe = crate::servers::sidecar::probe_binary();
-    let warp_cli = std::env::var("WARP_CLI").unwrap_or_default();
     let config = json!({
         "appPid": std::process::id(),
         "probeCli": probe.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
@@ -47,7 +46,6 @@ fn spawn_windows(s: &App) -> Result<(), String> {
         "restartArgs": restart_args,
         "restartCwd": cwd.to_string_lossy().into_owned(),
         "resultPath": result_path.to_string_lossy().into_owned(),
-        "warpCli": warp_cli,
     });
     let config_path = std::env::temp_dir().join(format!("skuycode-usage-reset-{}.json", std::process::id()));
     let script_path = std::env::temp_dir().join(format!("skuycode-usage-reset-{}.ps1", std::process::id()));
@@ -129,7 +127,6 @@ fn spawn_linux(s: &App) -> Result<(), String> {
     let cwd = std::env::current_dir().map_err(|e| format!("Could not locate the working directory: {e}"))?;
     let restart_args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     let probe = crate::servers::sidecar::probe_binary();
-    let warp_cli = std::env::var("WARP_CLI").unwrap_or_default();
     let config = json!({
         "appPid": std::process::id(),
         "probeCli": probe.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
@@ -137,7 +134,6 @@ fn spawn_linux(s: &App) -> Result<(), String> {
         "restartArgs": restart_args,
         "restartCwd": cwd.to_string_lossy().into_owned(),
         "resultPath": result_path.to_string_lossy().into_owned(),
-        "warpCli": warp_cli,
     });
     let config_path = std::env::temp_dir().join(format!("skuycode-usage-reset-{}.json", std::process::id()));
     let script_path = std::env::temp_dir().join(format!("skuycode-usage-reset-{}.sh", std::process::id()));

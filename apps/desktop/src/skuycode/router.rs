@@ -1,7 +1,7 @@
-//! SKUYCODE egress router: routes the bundled engine through Cloudflare WARP, a user-supplied
-//! HTTP(S)/SOCKS proxy, Tor (system SOCKS + control port), or a system WireGuard tunnel.
-//! One backend is active at a time; routing is verified with a real Cloudflare trace probe
-//! before it is turned on.
+//! SkuyRouter: routes the bundled engine through Cloudflare WARP or a user-supplied
+//! HTTP(S)/SOCKS proxy (single URL or the verified Proxy Pool). An enabled route fails closed
+//! through a dead loopback sentinel rather than silently going direct, and is verified with a
+//! real Cloudflare trace before it is turned on.
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
@@ -16,44 +16,38 @@ use std::path::PathBuf;
 use serde_json::{Value, json};
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use skuycode_egress::proxy::ProxySpec;
+pub(crate) use skuycode_router::proxy::ProxySpec;
 
 /// WARP "Trusted Networks" toggle bits SKUYCODE switched off so WARP could stay connected; remembered
-/// in `egress.json` and restored when routing is turned off.
+/// in `skuyrouter.json` and restored when routing is turned off.
 #[cfg(not(target_arch = "wasm32"))]
 const TRUSTED_ETHERNET: u8 = 1;
 #[cfg(not(target_arch = "wasm32"))]
 const TRUSTED_WIFI: u8 = 2;
 
-/// Which route the bundled engine's traffic takes when routing is on.
+/// The two SkuyRouter backends.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Backend {
     Warp,
-    WireGuard,
     Proxy,
-    Tor,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Backend {
-    pub(crate) const ALL: [Backend; 4] = [Backend::Warp, Backend::WireGuard, Backend::Proxy, Backend::Tor];
+    pub(crate) const ALL: [Backend; 2] = [Backend::Warp, Backend::Proxy];
 
     pub(crate) fn key(self) -> &'static str {
         match self {
             Backend::Warp => "warp",
-            Backend::WireGuard => "wireguard",
             Backend::Proxy => "proxy",
-            Backend::Tor => "tor",
         }
     }
 
     pub(crate) fn from_key(key: &str) -> Option<Self> {
         match key {
             "warp" => Some(Backend::Warp),
-            "wireguard" => Some(Backend::WireGuard),
             "proxy" => Some(Backend::Proxy),
-            "tor" => Some(Backend::Tor),
             _ => None,
         }
     }
@@ -61,31 +55,35 @@ impl Backend {
     pub(crate) fn label(self) -> &'static str {
         match self {
             Backend::Warp => "Cloudflare WARP",
-            Backend::WireGuard => "WireGuard",
             Backend::Proxy => "Proxy",
-            Backend::Tor => "Tor",
         }
     }
 }
 
+/// Persisted SkuyRouter preferences (`skuyrouter.json`). Proxy credentials never live here:
+/// `proxy` and the pool entry lists carry credential-free URLs, and credentials stay in the OS
+/// keyring via `worker::pool` helpers.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone)]
 pub(crate) struct Prefs {
     pub(crate) enabled: bool,
+    /// Free-usage recovery auto-rotation across the combined WARP + Proxy exit pool.
     pub(crate) auto: bool,
     /// WARP local proxy port.
     pub(crate) port: u16,
     pub(crate) trusted_restore: u8,
     pub(crate) backend: Backend,
-    /// User-supplied HTTP(S)/SOCKS proxy URL (may contain credentials; never print it raw).
+    /// Active proxy URL without credentials (single URL or selected pool exit).
     pub(crate) proxy: String,
-    /// System Tor SOCKS port (default 9050).
-    pub(crate) tor_port: u16,
-    /// Tor control port password, if any (never print it).
-    pub(crate) tor_password: String,
-    pub(crate) wg_config: String,
-    pub(crate) wg_tunnel: String,
-    pub(crate) wg_started: bool,
+    /// Proxy Pool mode: `true` = Auto (fetch/refresh/replace), `false` = Manual (never overwritten).
+    pub(crate) pool_auto: bool,
+    /// Manual proxy list (credential-free URLs), max 15.
+    pub(crate) pool_manual: Vec<String>,
+    /// Last verified Auto pool (credential-free URLs), max 15.
+    pub(crate) pool_cache: Vec<String>,
+    /// Set when a saved route needs the user's attention (for example migrated old config or a
+    /// dead route at startup); cleared once a route verifies.
+    pub(crate) needs_attention: Option<String>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -98,30 +96,61 @@ impl Default for Prefs {
             trusted_restore: 0,
             backend: Backend::Warp,
             proxy: String::new(),
-            tor_port: 9050,
-            tor_password: String::new(),
-            wg_config: String::new(),
-            wg_tunnel: String::new(),
-            wg_started: false,
+            pool_auto: true,
+            pool_manual: Vec::new(),
+            pool_cache: Vec::new(),
+            needs_attention: None,
         }
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn prefs_path() -> Option<PathBuf> {
+fn prefs_dir() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     if let Some(appdata) = std::env::var_os("APPDATA") {
-        return Some(PathBuf::from(appdata).join("skuycode").join("egress.json"));
+        return Some(PathBuf::from(appdata).join("skuycode"));
     }
-    crate::dirs::data().map(|d| d.join("egress.json"))
+    crate::dirs::data()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn load_prefs() -> Prefs {
+fn prefs_path() -> Option<PathBuf> {
+    prefs_dir().map(|d| d.join("skuyrouter.json"))
+}
+
+/// Whether a Proxy Pool is configured for combined WARP + Proxy recovery: Auto public-list
+/// refresh, or at least one saved Manual entry. A single saved proxy URL alone does not give a
+/// rotation target, so it is not a Proxy Pool exit.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn proxy_pool_configured(prefs: &Prefs) -> bool {
+    prefs.pool_auto || !prefs.pool_manual.is_empty()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn legacy_prefs_path() -> Option<PathBuf> {
+    prefs_dir().map(|d| d.join("egress.json"))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn string_list(value: &Value, key: &str, limit: usize) -> Vec<String> {
+    value[key]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .take(limit)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn parse_prefs_value(value: &Value) -> Prefs {
     let mut prefs = Prefs::default();
-    let Some(path) = prefs_path() else { return prefs };
-    let Ok(text) = std::fs::read_to_string(path) else { return prefs };
-    let Ok(value) = serde_json::from_str::<Value>(&text) else { return prefs };
     prefs.enabled = value["enabled"].as_bool().unwrap_or(false);
     prefs.auto = value["auto"].as_bool().unwrap_or(true);
     if let Some(port) = value["port"].as_u64()
@@ -142,24 +171,80 @@ pub(crate) fn load_prefs() -> Prefs {
         prefs.backend = backend;
     }
     if let Some(proxy) = value["proxy"].as_str() {
-        prefs.proxy = proxy.to_owned();
+        prefs.proxy = proxy.trim().to_owned();
     }
-    if let Some(port) = value["torPort"].as_u64()
-        && (1..=65535).contains(&port)
-    {
-        prefs.tor_port = port as u16;
-    }
-    if let Some(password) = value["torPassword"].as_str() {
-        prefs.tor_password = password.to_owned();
-    }
-    if let Some(config) = value["wireguardConfig"].as_str() {
-        prefs.wg_config = config.to_owned();
-    }
-    if let Some(tunnel) = value["wireguardTunnel"].as_str() {
-        prefs.wg_tunnel = tunnel.to_owned();
-    }
-    prefs.wg_started = value["wireguardStarted"].as_bool().unwrap_or(false);
+    prefs.pool_auto = value["poolAuto"].as_bool().unwrap_or(true);
+    prefs.pool_manual = string_list(value, "poolManual", 15);
+    prefs.pool_cache = string_list(value, "poolCache", 15);
+    prefs.needs_attention = value["needsAttention"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     prefs
+}
+
+/// One-time migration from the old `egress.json` schema (with Tor/WireGuard fields) to
+/// `skuyrouter.json`. Old Tor/WireGuard routes are never silently carried over: SkuyRouter stays
+/// off and asks for attention. Proxy credentials found in the old file move to the OS keyring.
+#[cfg(not(target_arch = "wasm32"))]
+fn migrate_legacy_prefs() -> Option<Prefs> {
+    let legacy = legacy_prefs_path()?;
+    let text = std::fs::read_to_string(&legacy).ok()?;
+    let value = serde_json::from_str::<Value>(&text).ok()?;
+    let mut prefs = parse_prefs_value(&value);
+    let legacy_backend = value["backend"].as_str().unwrap_or("warp");
+    match legacy_backend {
+        "tor" | "wireguard" => {
+            prefs.enabled = false;
+            prefs.backend = Backend::Warp;
+            prefs.needs_attention = Some(
+                "Routing was turned off because Tor and WireGuard were removed in SKUYCODE 1.9.0. Choose Cloudflare WARP or Proxy and connect again."
+                    .into(),
+            );
+        }
+        _ => {
+            prefs.backend = Backend::from_key(legacy_backend).unwrap_or(Backend::Warp);
+        }
+    }
+    if !prefs.proxy.is_empty() {
+        match ProxySpec::parse(&prefs.proxy) {
+            Ok(spec) => {
+                if spec.has_credentials() {
+                    // Move credentials out of plaintext JSON into the OS keyring.
+                    let bare = spec.bare_url();
+                    worker::pool::remember_credentials(&bare, &spec.url());
+                    prefs.proxy = bare;
+                } else {
+                    prefs.proxy = spec.bare_url();
+                }
+            }
+            Err(_) => {
+                prefs.proxy.clear();
+                if prefs.enabled && prefs.backend == Backend::Proxy {
+                    prefs.enabled = false;
+                    prefs.needs_attention = Some(
+                        "The saved proxy address from the old config could not be read. Enter it again and connect."
+                            .into(),
+                    );
+                }
+            }
+        }
+    }
+    save_prefs(&prefs);
+    let _ = std::fs::remove_file(&legacy);
+    Some(prefs)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn load_prefs() -> Prefs {
+    if let Some(path) = prefs_path()
+        && let Ok(text) = std::fs::read_to_string(path)
+        && let Ok(value) = serde_json::from_str::<Value>(&text)
+    {
+        return parse_prefs_value(&value);
+    }
+    migrate_legacy_prefs().unwrap_or_default()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -187,18 +272,17 @@ fn save_prefs(prefs: &Prefs) {
         "trustedRestore": trusted_restore_json(prefs.trusted_restore),
         "backend": prefs.backend.key(),
         "proxy": prefs.proxy,
-        "torPort": prefs.tor_port,
-        "torPassword": prefs.tor_password,
-        "wireguardConfig": prefs.wg_config,
-        "wireguardTunnel": prefs.wg_tunnel,
-        "wireguardStarted": prefs.wg_started,
+        "poolAuto": prefs.pool_auto,
+        "poolManual": prefs.pool_manual,
+        "poolCache": prefs.pool_cache,
+        "needsAttention": prefs.needs_attention,
     });
     let _ = std::fs::write(path, body.to_string());
 }
 
-/// Turns Egress routing on and records the WARP proxy port plus any trusted-network toggles SKUYCODE
-/// switched off for WARP. Used after a verified Reset usage in proxy mode so the relaunched app's
-/// engine keeps using the rotated WARP address.
+/// Turns SkuyRouter routing on and records the WARP proxy port plus any trusted-network toggles
+/// SKUYCODE switched off for WARP. Used after a verified restore so the relaunched app's engine
+/// keeps using the rotated WARP address.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn enable_routing_pref(port: u16, trusted_mask: u8) {
     let mut prefs = load_prefs();
@@ -206,19 +290,83 @@ pub(crate) fn enable_routing_pref(port: u16, trusted_mask: u8) {
     prefs.backend = Backend::Warp;
     prefs.port = port;
     prefs.trusted_restore |= trusted_mask;
+    prefs.needs_attention = None;
     save_prefs(&prefs);
 }
 
-/// Remembers trusted-network toggles SKUYCODE switched off so they can still be restored when routing
-/// is turned off later (used when WARP carries traffic in its system-wide mode).
+/// Turns SkuyRouter routing on for a verified Proxy exit after a reset success, persisting the
+/// selected Pool exit, refreshed Auto cache (when provided) and clearing any attention flag.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn remember_trusted_restore(trusted_mask: u8) {
-    if trusted_mask == 0 {
-        return;
-    }
+pub(crate) fn enable_proxy_routing_pref(selected: Option<&str>, pool_cache: &[String]) {
     let mut prefs = load_prefs();
-    prefs.trusted_restore |= trusted_mask;
+    prefs.enabled = true;
+    prefs.backend = Backend::Proxy;
+    if let Some(selected) = selected.map(str::trim).filter(|s| !s.is_empty()) {
+        prefs.proxy = selected.to_owned();
+    }
+    if !pool_cache.is_empty() {
+        prefs.pool_cache = pool_cache.iter().take(15).cloned().collect();
+    }
+    prefs.needs_attention = None;
     save_prefs(&prefs);
+}
+
+/// Result of the combined WARP + Proxy Pool free-usage recovery shared by the in-app SkuyRouter
+/// and the Reset usage worker.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct RecoveryResult {
+    pub(crate) ok: bool,
+    pub(crate) summary: String,
+    /// Verified winning backend when `ok`.
+    pub(crate) backend: Option<Backend>,
+    /// Selected credential-free Proxy Pool exit when Proxy won.
+    pub(crate) proxy_selected: Option<String>,
+    /// Refreshed Auto Proxy Pool entries when Auto recovery ran.
+    pub(crate) proxy_cache: Vec<String>,
+    /// WARP trusted-network toggles switched off for WARP.
+    pub(crate) trusted_changed: u8,
+}
+
+/// Runs one combined recovery pass (prefs backend first, then the other backend; WARP
+/// registration skipped only while its cooldown is active; Proxy Pool exits still tried).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn recover_free_usage(prefs: &Prefs, step: &dyn Fn(String)) -> RecoveryResult {
+    let pool = std::cell::RefCell::new(None::<worker::PoolReport>);
+    let sink = |msg: Msg| match msg {
+        Msg::Step(line) => step(line),
+        Msg::Pool(report) => {
+            let selected = report.selected.clone();
+            *pool.borrow_mut() = Some(*report);
+            if let Some(selected) = selected {
+                step(format!("Proxy Pool selected {selected}."));
+            }
+        }
+        Msg::Done(_) => {}
+    };
+    let outcome = worker::job_rotate(prefs.clone(), &sink);
+    let pool = pool.into_inner();
+    let backend = if outcome.ok {
+        outcome.report.as_ref().and_then(|report| match report.backend.as_str() {
+            "warp" => Some(Backend::Warp),
+            "proxy" => Some(Backend::Proxy),
+            _ => None,
+        })
+    } else {
+        None
+    };
+    let proxy_selected = pool.as_ref().and_then(|report| report.selected.clone());
+    let proxy_cache = match (prefs.pool_auto, pool.as_ref()) {
+        (true, Some(report)) => report.working.iter().take(15).map(|item| item.bare.clone()).collect(),
+        _ => Vec::new(),
+    };
+    RecoveryResult {
+        ok: outcome.ok,
+        summary: outcome.summary,
+        backend,
+        proxy_selected,
+        proxy_cache,
+        trusted_changed: outcome.trusted_changed,
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -257,16 +405,11 @@ pub(crate) fn address_listening(host: &str, port: u16) -> bool {
     false
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn egress_port() -> u16 {
-    load_prefs().port
-}
-
-/// Loopback bridge registry: at most one HTTP->SOCKS5 bridge for the active SOCKS/Tor backend.
+/// Loopback bridge registry: at most one HTTP->SOCKS5 bridge for the active SOCKS proxy.
 #[cfg(not(target_arch = "wasm32"))]
 struct BridgeEntry {
     key: String,
-    bridge: skuycode_egress::bridge::SocksBridge,
+    bridge: skuycode_router::bridge::SocksBridge,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -282,7 +425,7 @@ fn ensure_bridge(
 ) -> Result<u16, String> {
     let mut guard = SOCKS_BRIDGE
         .lock()
-        .map_err(|_| "The local egress bridge is unavailable.".to_owned())?;
+        .map_err(|_| "The local router bridge is unavailable.".to_owned())?;
     if let Some(entry) = guard.as_ref()
         && entry.key == key
         && entry.bridge.is_running()
@@ -290,7 +433,7 @@ fn ensure_bridge(
         return Ok(entry.bridge.port());
     }
     *guard = None;
-    let bridge = skuycode_egress::bridge::SocksBridge::start(host, port, username, password)?;
+    let bridge = skuycode_router::bridge::SocksBridge::start(host, port, username, password)?;
     let bridge_port = bridge.port();
     *guard = Some(BridgeEntry { key: key.to_owned(), bridge });
     Ok(bridge_port)
@@ -310,12 +453,6 @@ pub(crate) fn ensure_socks_proxy_bridge(spec: &ProxySpec) -> Result<u16, String>
     ensure_bridge(&key, &spec.host, spec.port, spec.username.as_deref(), spec.password.as_deref())
 }
 
-/// Ensures the loopback bridge forwarding to a system Tor SOCKS listener on `127.0.0.1:port`.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn ensure_tor_bridge(port: u16) -> Result<u16, String> {
-    ensure_bridge(&format!("tor|127.0.0.1|{port}"), "127.0.0.1", port, None, None)
-}
-
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn stop_bridges() {
     if let Ok(mut guard) = SOCKS_BRIDGE.lock() {
@@ -323,19 +460,15 @@ pub(crate) fn stop_bridges() {
     }
 }
 
-/// Shared WARP / route / identity helpers used by the Reset usage worker and the UI.
+/// Shared WARP / route / identity helpers used by the usage guard, UI and reset worker.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use worker::{
-    Route, Trace, Verdict, WARP_TUNNEL_GUIDANCE, WarpMode, configure_proxy_retry, connect_warp,
-    current_route, ensure_proxy, fresh_registration, install_warp, probe_route, purge_free_identity,
-    repair_warp_route, resolve_cli, restore_trusted_warp, restore_warp_route, unblock_trusted_warp,
-    verify_route, wait_new_address, wait_new_address_any, warp_connected, warp_managed, warp_mode,
-    wireguard_ready,
+    Route, active_proxy_url, purge_free_identity, resolve_cli, warp_managed,
 };
 
-#[cfg(not(target_arch = "wasm32"))]
 /// `NO_PROXY`/`no_proxy` entries that keep loopback direct while dropping any `*` wildcard, which
 /// would otherwise make the bundled engine bypass the proxy entirely.
+#[cfg(not(target_arch = "wasm32"))]
 fn routed_no_proxy(env: &BTreeMap<String, String>) -> String {
     let mut parts: Vec<String> = Vec::new();
     for key in ["NO_PROXY", "no_proxy"] {
@@ -360,11 +493,21 @@ fn routed_no_proxy(env: &BTreeMap<String, String>) -> String {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+const ENV_MARKER: &str = "SKUYCODE_ROUTER_PROXY";
+#[cfg(not(target_arch = "wasm32"))]
+const LEGACY_ENV_MARKER: &str = "SKUYCODE_PROXY";
+/// Dead loopback endpoint used to fail closed when the enabled route is not ready: the engine's
+/// requests fail instead of silently going direct.
+#[cfg(not(target_arch = "wasm32"))]
+const DEAD_SENTINEL: &str = "http://127.0.0.1:9";
+
+#[cfg(not(target_arch = "wasm32"))]
 fn set_proxy_env(env: &mut BTreeMap<String, String>, proxy: String) {
     for key in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
         env.insert(key.into(), proxy.clone());
     }
-    env.insert("SKUYCODE_PROXY".into(), proxy);
+    env.insert(ENV_MARKER.into(), proxy);
+    env.remove(LEGACY_ENV_MARKER);
     // An inherited ALL_PROXY (or NO_PROXY=*) from another tool would route engine traffic
     // around the configured proxy. The router owns the proxy keys while routing is on.
     env.remove("ALL_PROXY");
@@ -376,42 +519,38 @@ fn set_proxy_env(env: &mut BTreeMap<String, String>, proxy: String) {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn clear_router_env(env: &mut BTreeMap<String, String>) {
-    // A nested launch can inherit `SKUYCODE_PROXY` and the proxy keys from an outer SKUYCODE engine.
-    // When routing is off (or the proxy is not listening), drop only keys that still match that
-    // marker so the inner engine goes direct without touching an unrelated user-set proxy.
-    let Some(proxy) = env.get("SKUYCODE_PROXY").cloned() else { return };
-    env.remove("SKUYCODE_PROXY");
-    for key in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
-        if env.get(key).is_some_and(|value| value.eq_ignore_ascii_case(&proxy)) {
-            env.remove(key);
+    // A nested launch can inherit the router marker and the proxy keys from an outer SKUYCODE
+    // engine. When routing is off, drop only keys that still match that marker so the inner
+    // engine goes direct without touching an unrelated user-set proxy.
+    let markers = [env.get(ENV_MARKER).cloned(), env.get(LEGACY_ENV_MARKER).cloned()];
+    env.remove(ENV_MARKER);
+    env.remove(LEGACY_ENV_MARKER);
+    for proxy in markers.into_iter().flatten() {
+        for key in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
+            if env.get(key).is_some_and(|value| value.eq_ignore_ascii_case(&proxy)) {
+                env.remove(key);
+            }
         }
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn clear_all_proxy_env(env: &mut BTreeMap<String, String>) {
-    env.remove("SKUYCODE_PROXY");
-    for key in [
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "http_proxy",
-        "https_proxy",
-        "ALL_PROXY",
-        "all_proxy",
-        "NO_PROXY",
-        "no_proxy",
-    ] {
-        env.remove(key);
-    }
+fn fail_closed_env(env: &mut BTreeMap<String, String>) {
+    set_proxy_env(env, DEAD_SENTINEL.into());
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 /// Applies routing env vars to the engine service environment for the enabled backend. Called
-/// from `sidecar::shell_env::apply_service_overrides` at engine spawn.
+/// from `sidecar::shell_env::apply_service_overrides` at engine spawn and again after
+/// `saved_service_env` overrides so saved env cannot bypass an enabled route. An enabled route
+/// that is dead or not ready fails closed through a dead loopback sentinel.
 pub fn apply_env(env: &mut BTreeMap<String, String>) {
     let prefs = load_prefs();
     if !prefs.enabled {
         clear_router_env(env);
+        return;
+    }
+    if prefs.needs_attention.is_some() {
+        fail_closed_env(env);
         return;
     }
     match prefs.backend {
@@ -419,40 +558,24 @@ pub fn apply_env(env: &mut BTreeMap<String, String>) {
             if proxy_listening(prefs.port) {
                 set_proxy_env(env, format!("http://127.0.0.1:{}", prefs.port));
             } else {
-                clear_router_env(env);
+                fail_closed_env(env);
             }
         }
-        Backend::Proxy => match ProxySpec::parse(&prefs.proxy) {
-            Ok(spec) if spec.is_http() => {
-                if address_listening(&spec.host, spec.port) {
-                    set_proxy_env(env, spec.url());
-                } else {
-                    clear_router_env(env);
+        Backend::Proxy => {
+            let raw = worker::pool::active_proxy_url(&prefs.proxy);
+            match ProxySpec::parse(&raw) {
+                Ok(spec) if spec.is_http() => {
+                    if address_listening(&spec.host, spec.port) {
+                        set_proxy_env(env, spec.url());
+                    } else {
+                        fail_closed_env(env);
+                    }
                 }
-            }
-            Ok(spec) if spec.is_socks() => match ensure_socks_proxy_bridge(&spec) {
-                Ok(port) => set_proxy_env(env, format!("http://127.0.0.1:{port}")),
-                Err(_) => clear_router_env(env),
-            },
-            _ => clear_router_env(env),
-        },
-        Backend::Tor => {
-            if address_listening("127.0.0.1", prefs.tor_port) {
-                match ensure_tor_bridge(prefs.tor_port) {
+                Ok(spec) if spec.is_socks() => match ensure_socks_proxy_bridge(&spec) {
                     Ok(port) => set_proxy_env(env, format!("http://127.0.0.1:{port}")),
-                    Err(_) => clear_router_env(env),
-                }
-            } else {
-                clear_router_env(env);
-            }
-        }
-        Backend::WireGuard => {
-            // The system WireGuard tunnel carries all traffic; the engine goes direct with every
-            // proxy variable removed so nothing bypasses the tunnel.
-            if prefs.wg_tunnel.trim().is_empty() {
-                clear_router_env(env);
-            } else {
-                clear_all_proxy_env(env);
+                    Err(_) => fail_closed_env(env),
+                },
+                _ => fail_closed_env(env),
             }
         }
     }
@@ -478,13 +601,14 @@ struct Report {
     port_owner: String,
     ip: String,
     warp: String,
-    /// Why the route check failed or what it saw, shown under the status in the Egress dialog.
+    /// Why the route check failed or what it saw, shown under the status in the SkuyRouter dialog.
     detail: String,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 enum Msg {
     Step(String),
+    Pool(Box<worker::PoolReport>),
     Done(Box<Outcome>),
 }
 
@@ -496,10 +620,8 @@ struct Outcome {
     restart_engine: bool,
     enable_routing: bool,
     /// WARP trusted-network toggles SKUYCODE switched off so WARP could connect; the UI records
-    /// them in `egress.json` and restores them when routing is turned off.
+    /// them in `skuyrouter.json` and restores them when routing is turned off.
     trusted_changed: u8,
-    /// WireGuard tunnel ownership after the job: `(tunnel, started_by_skuycode)`.
-    wireguard: Option<(String, bool)>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -510,11 +632,16 @@ enum Job {
     Install,
     Repair,
     Enable,
-    Deactivate { restore_trusted: u8, wireguard: Option<String> },
+    PoolVerify { text: String },
+    PoolFetch,
+    Deactivate { restore_trusted: u8 },
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use native::{EgressFeature, button, stamp, titlebar_button};
+pub(crate) use native::{
+    RouterFeature, auto_recover_enabled, button, recovery_running, stamp, state_loaded,
+    titlebar_button, try_recovery,
+};
 
 #[cfg(target_arch = "wasm32")]
 mod stub {
@@ -529,22 +656,22 @@ mod stub {
     pub fn apply_env(_env: &mut BTreeMap<String, String>) {}
 
     pub fn button(_s: &App, _p: &Pal) -> El {
-        rune::el().key("skuycode-egress-button")
+        rune::el().key("skuycode-router-button")
     }
 
     pub fn titlebar_button(_s: &App, _p: &Pal, _compact: bool) -> El {
-        rune::el().key("skuycode-egress-titlebar")
+        rune::el().key("skuycode-router-titlebar")
     }
 
     pub fn stamp(_s: &App) -> u64 {
         0
     }
 
-    pub struct EgressFeature;
+    pub struct RouterFeature;
 
-    impl Feature<App> for EgressFeature {
+    impl Feature<App> for RouterFeature {
         fn id(&self) -> &'static str {
-            "feature.skuycode.egress"
+            "feature.skuycode.router"
         }
 
         fn register(&self, _b: &mut KernelBuilder<App>) {}
@@ -552,4 +679,4 @@ mod stub {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) use stub::{EgressFeature, apply_env, button, stamp, titlebar_button};
+pub(crate) use stub::{RouterFeature, apply_env, button, stamp, titlebar_button};
