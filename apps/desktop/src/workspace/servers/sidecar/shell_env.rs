@@ -199,8 +199,10 @@ pub(super) fn apply_saved_service_env(
         env.retain(|existing, _| !existing.eq_ignore_ascii_case(&k));
         env.insert(k, v);
     }
-    // Keep loopback bypasses intact if the saved env also overrides NO_PROXY / no_proxy.
+    // Keep loopback bypasses intact if the saved env also overrides NO_PROXY / no_proxy,
+    // then re-apply SkuyRouter so saved env cannot bypass or override an enabled route.
     apply_loopback_no_proxy(env);
+    crate::skuycode::router::apply_env(env);
 }
 
 #[cfg(unix)]

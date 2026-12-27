@@ -11,7 +11,7 @@ try {
     $env:OPENCODE_RUNE_WINDOW_TITLE = 'SKUYCODE'
     $env:OPENCODE_RUNE_BUNDLE_ID = 'dev.skuycode.app'
     $env:OPENCODE_RUNE_URL_SCHEME = 'skuycode'
-    $env:OPENCODE_RUNE_VERSION = '0.9.0'
+    $env:OPENCODE_RUNE_VERSION = '1.9.0'
     if (-not $env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR = Join-Path $root 'target' }
     $target = 'x86_64-pc-windows-msvc'
     $profile = if ($Optimized) { 'release-quick' } else { 'dev-fast' }
@@ -39,6 +39,19 @@ try {
         Copy-Item $file $out
     }
     Copy-Item 'skuycode/skills/LICENSE' "$out/Superpowers-LICENSE.txt"
+    $bundle = Join-Path $out 'Bundled'
+    foreach ($name in @('skills','word','office')) {
+        $dir = Join-Path $bundle $name
+        if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
+    }
+    New-Item -ItemType Directory -Force -Path "$bundle/skills" | Out-Null
+    Get-ChildItem 'skills' -Directory | Where-Object { $_.Name -ne 'rune-ui' -and $_.Name -notlike '.*' } | ForEach-Object {
+        Copy-Item -LiteralPath $_.FullName -Destination (Join-Path "$bundle/skills" $_.Name) -Recurse -Force
+    }
+    Get-ChildItem "$bundle/skills" -Recurse -Directory | Where-Object { $_.Name -eq '__pycache__' } | Remove-Item -Recurse -Force
+    Get-ChildItem "$bundle/skills" -Recurse -File | Where-Object { $_.Extension -eq '.pyc' -or $_.Name -eq '.DS_Store' } | Remove-Item -Force
+    Copy-Item 'skuycode/bundled/word' "$bundle/word" -Recurse -Force
+    Copy-Item 'skuycode/bundled/office' "$bundle/office" -Recurse -Force
     if (!(Test-Path "$out/SKUYCODE.profile.md")) { Copy-Item 'skuycode/SKUYCODE.profile.md' "$out/SKUYCODE.profile.md" }
     Push-Location 'skuycode/connect'
     try {

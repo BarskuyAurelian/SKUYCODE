@@ -1,0 +1,9 @@
+[package]
+name = "skuycode-router"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Zero-dependency router helpers for SKUYCODE: proxy URLs and a local SOCKS5 bridge."
+publish = false
+
+[dependencies]

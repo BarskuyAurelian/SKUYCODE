@@ -1,11 +1,10 @@
 use super::*;
+use std::path::Path;
 
 pub(crate) fn job_status(prefs: Prefs, step: &dyn Fn(Msg)) -> Outcome {
     match prefs.backend {
         Backend::Warp => warp_status(&prefs, step),
         Backend::Proxy => proxy_status(&prefs, step),
-        Backend::Tor => tor_status(&prefs, step),
-        Backend::WireGuard => wireguard_status(&prefs, step),
     }
 }
 
@@ -21,7 +20,6 @@ pub(crate) fn warp_status(prefs: &Prefs, step: &dyn Fn(Msg)) -> Outcome {
             restart_engine: false,
             enable_routing: false,
             trusted_changed: 0,
-            wireguard: None,
         };
     }
     Outcome {
@@ -31,23 +29,13 @@ pub(crate) fn warp_status(prefs: &Prefs, step: &dyn Fn(Msg)) -> Outcome {
         restart_engine: false,
         enable_routing: false,
         trusted_changed: 0,
-        wireguard: None,
     }
 }
 
 pub(crate) fn job_rotate(prefs: Prefs, step: &dyn Fn(Msg)) -> Outcome {
-    match prefs.backend {
-        Backend::Warp => warp_rotate(&prefs, step),
-        Backend::Tor => tor_rotate(&prefs, step),
-        Backend::Proxy => fail_outcome(
-            "Rotation is only available for Cloudflare WARP and Tor. Change the Proxy exit, or rotate on your provider's side.",
-            Some(proxy_report(&prefs)),
-        ),
-        Backend::WireGuard => fail_outcome(
-            "Rotation is only available for Cloudflare WARP and Tor. Reconnect your WireGuard tunnel to change its endpoint.",
-            Some(wireguard_report(&prefs)),
-        ),
-    }
+    // One combined exit pool: fresh WARP registrations and verified Proxy Pool exits; the first
+    // route that passes a real trace and free-usage check wins and is persisted by the UI.
+    recovery::job_rotate(&prefs, step)
 }
 
 pub(crate) fn keep_or_restore_trusted(cli: &Path, trusted: u8, enabled: bool) -> u8 {
@@ -108,7 +96,6 @@ pub(crate) fn warp_rotate(prefs: &Prefs, step: &dyn Fn(Msg)) -> Outcome {
             restart_engine: false,
             enable_routing: false,
             trusted_changed,
-            wireguard: None,
         };
     }
     let route = Route::Proxy(port);
@@ -117,12 +104,18 @@ pub(crate) fn warp_rotate(prefs: &Prefs, step: &dyn Fn(Msg)) -> Outcome {
         _ => String::new(),
     };
     step_text(step, "Checking free usage on the current address…");
-    if usage_probe::confirm_usage(&probe, route.clone(), &mut |line| step_text(step, line)) == Usage::Works {
+    let current_exit = if before.is_empty() {
+        format!("warp:{port}")
+    } else {
+        before.clone()
+    };
+    if usage_probe::confirm_usage(&probe, route.clone(), &current_exit, &mut |line| step_text(step, line)) == Usage::Works {
         match purge_free_identity() {
             Ok(true) => step_text(step, "Saved free sign-in cleared (other providers kept)."),
             Ok(false) => {}
             Err(err) => step_text(step, format!("Note: could not clear the saved free sign-in ({err}).")),
         }
+        rotation_guard::clear();
         let trusted_changed = keep_or_restore_trusted(&cli, trusted, prefs.enabled);
         return Outcome {
             ok: true,
@@ -134,11 +127,11 @@ pub(crate) fn warp_rotate(prefs: &Prefs, step: &dyn Fn(Msg)) -> Outcome {
             restart_engine: false,
             enable_routing: false,
             trusted_changed,
-            wireguard: None,
         };
     }
     let mut failure = "Rotation did not produce a new address.".to_owned();
     let mut extra = String::new();
+    let mut attempted_registration = false;
     for attempt in 1..=3u32 {
         if attempt > 1 {
             let backoff = (4u64 << (attempt - 2)) + u64::from((attempt * 7) % 3);
@@ -146,6 +139,7 @@ pub(crate) fn warp_rotate(prefs: &Prefs, step: &dyn Fn(Msg)) -> Outcome {
             sleep_ms(backoff * 1000);
         }
         step_text(step, format!("Attempt {attempt} of 3 — requesting a fresh registration…"));
+        attempted_registration = true;
         if let Err(err) = fresh_registration(&cli) {
             failure = err;
             extra = String::new();
@@ -174,21 +168,21 @@ pub(crate) fn warp_rotate(prefs: &Prefs, step: &dyn Fn(Msg)) -> Outcome {
         };
         let was = if before.is_empty() { "unknown".to_owned() } else { before.clone() };
         step_text(step, format!("New address {new_ip} — checking free usage…"));
-        match usage_probe::confirm_usage(&probe, route.clone(), &mut |line| step_text(step, line)) {
+        match usage_probe::confirm_usage(&probe, route.clone(), &new_ip, &mut |line| step_text(step, line)) {
             Usage::Works => {
                 match purge_free_identity() {
                     Ok(true) => step_text(step, "Saved free sign-in cleared (other providers kept)."),
                     Ok(false) => step_text(step, "No saved free sign-in found to clear."),
                     Err(err) => step_text(step, format!("Note: could not clear the saved free sign-in ({err}). Rotation still applied.")),
                 }
+                rotation_guard::clear();
                 return Outcome {
                     ok: true,
-                    summary: format!("New egress address {new_ip} (was {was}); free usage works on this address."),
+                    summary: format!("New WARP address {new_ip} (was {was}); free usage works on this address."),
                     report: Some(collect_report(Some(&cli), port)),
                     restart_engine: true,
                     enable_routing: false,
                     trusted_changed: trusted,
-                    wireguard: None,
                 };
             }
             Usage::Limited => {
@@ -214,6 +208,21 @@ pub(crate) fn warp_rotate(prefs: &Prefs, step: &dyn Fn(Msg)) -> Outcome {
     if extra.is_empty() && !report.tunnel_ok {
         extra = WARP_TUNNEL_GUIDANCE.to_owned();
     }
+    // Only a run that really asked Cloudflare for a new registration pauses WARP
+    // registration; an existing refusal cooldown keeps its original reason. Proxy Pool
+    // recovery is never blocked by this guard.
+    if attempted_registration {
+        let reason = if failure.contains("still rate-limited") {
+            "fresh Cloudflare WARP registrations were still rate-limited for free usage"
+        } else if failure.contains("could not be verified") {
+            "free usage could not be verified after rotating Cloudflare WARP"
+        } else if failure.contains("did not produce a new address") || failure.contains("new address could not be confirmed") {
+            "Cloudflare WARP rotation did not confirm a usable new address"
+        } else {
+            "Cloudflare WARP rotation did not produce a verified free-usage exit"
+        };
+        rotation_guard::pause(reason, rotation_guard::now_ms());
+    }
     Outcome {
         ok: false,
         summary: with_guidance(&failure, &extra),
@@ -221,7 +230,6 @@ pub(crate) fn warp_rotate(prefs: &Prefs, step: &dyn Fn(Msg)) -> Outcome {
         restart_engine: false,
         enable_routing: false,
         trusted_changed,
-        wireguard: None,
     }
 }
 
@@ -235,20 +243,14 @@ pub(crate) fn enable_failed(cli: &Path, port: u16, reason: &str, trusted: u8) ->
         restart_engine: false,
         enable_routing: false,
         trusted_changed: 0,
-        wireguard: None,
     }
 }
 
 pub(crate) fn job_repair(prefs: Prefs, step: &dyn Fn(Msg)) -> Outcome {
     if prefs.backend != Backend::Warp {
         return fail_outcome(
-            "Repair WARP is only for the Cloudflare WARP backend.",
-            Some(match prefs.backend {
-                Backend::Proxy => proxy_report(&prefs),
-                Backend::Tor => tor_report(&prefs),
-                Backend::WireGuard => wireguard_report(&prefs),
-                Backend::Warp => Report::default(),
-            }),
+            "Repair WARP is only for Cloudflare WARP. On the Proxy tab use Refresh / Reconnect to test the pool again.",
+            Some(proxy_report(&prefs)),
         );
     }
     let port = prefs.port;
@@ -275,7 +277,6 @@ pub(crate) fn job_repair(prefs: Prefs, step: &dyn Fn(Msg)) -> Outcome {
                     restart_engine: prefs.enabled,
                     enable_routing: false,
                     trusted_changed,
-                    wireguard: None,
                 };
             }
             restore_trusted_warp(&cli, trusted);
@@ -293,7 +294,6 @@ pub(crate) fn job_repair(prefs: Prefs, step: &dyn Fn(Msg)) -> Outcome {
                 restart_engine: false,
                 enable_routing: false,
                 trusted_changed: 0,
-                wireguard: None,
             }
         }
         Err(err) => {
@@ -305,7 +305,6 @@ pub(crate) fn job_repair(prefs: Prefs, step: &dyn Fn(Msg)) -> Outcome {
                 restart_engine: false,
                 enable_routing: false,
                 trusted_changed: 0,
-                wireguard: None,
             }
         }
     }
@@ -315,8 +314,6 @@ pub(crate) fn job_enable(prefs: Prefs, step: &dyn Fn(Msg)) -> Outcome {
     match prefs.backend {
         Backend::Warp => warp_enable(&prefs, step),
         Backend::Proxy => proxy_enable(&prefs, step),
-        Backend::Tor => tor_enable(&prefs, step),
-        Backend::WireGuard => wireguard_enable(&prefs, step),
     }
 }
 
@@ -330,7 +327,6 @@ pub(crate) fn warp_enable(prefs: &Prefs, step: &dyn Fn(Msg)) -> Outcome {
             restart_engine: false,
             enable_routing: false,
             trusted_changed: 0,
-            wireguard: None,
         };
     };
     // A home router on Ethernet is often a WARP "trusted network" where WARP switches itself off;
@@ -370,7 +366,6 @@ pub(crate) fn warp_enable(prefs: &Prefs, step: &dyn Fn(Msg)) -> Outcome {
                 restart_engine: true,
                 enable_routing: true,
                 trusted_changed: trusted,
-                wireguard: None,
             };
         }
     }
@@ -399,7 +394,6 @@ pub(crate) fn warp_enable(prefs: &Prefs, step: &dyn Fn(Msg)) -> Outcome {
         restart_engine: false,
         enable_routing: false,
         trusted_changed: 0,
-        wireguard: None,
     }
 }
 
@@ -488,14 +482,8 @@ pub(crate) fn unix_tool_path(name: &str) -> Option<PathBuf> {
     None
 }
 
-pub(crate) fn job_deactivate(
-    prefs: &Prefs,
-    step: &dyn Fn(Msg),
-    restore_trusted: u8,
-    wireguard: Option<String>,
-) -> Outcome {
+pub(crate) fn job_deactivate(prefs: &Prefs, step: &dyn Fn(Msg), restore_trusted: u8) -> Outcome {
     let mut notes: Vec<String> = Vec::new();
-    let mut failures: Vec<String> = Vec::new();
     if restore_trusted != 0 {
         step_text(step, "Restoring Cloudflare WARP trusted-network settings…");
         match resolve_cli() {
@@ -506,39 +494,25 @@ pub(crate) fn job_deactivate(
             None => notes.push("WARP trusted-network settings could not be restored because warp-cli.exe was not found.".to_owned()),
         }
     }
-    let removed_tunnel = wireguard.filter(|tunnel| !tunnel.trim().is_empty());
-    if let Some(tunnel) = removed_tunnel.as_deref() {
-        step_text(step, format!("Removing WireGuard tunnel '{tunnel}' — approve the administrator prompt…"));
-        match wireguard_deactivate(tunnel) {
-            Ok(()) => notes.push(format!("WireGuard tunnel '{tunnel}' removed.")),
-            Err(err) => failures.push(err),
-        }
-    }
     super::stop_bridges();
-    let report = light_report(prefs, removed_tunnel.as_deref());
+    let report = light_report(prefs);
     let mut summary = "Routing off.".to_owned();
-    if failures.is_empty() {
-        for note in &notes {
-            summary.push(' ');
-            summary.push_str(note);
-        }
-    } else {
+    for note in &notes {
         summary.push(' ');
-        summary.push_str(&failures.join(" "));
+        summary.push_str(note);
     }
     Outcome {
-        ok: failures.is_empty(),
+        ok: true,
         summary,
         report: Some(report),
         restart_engine: true,
         enable_routing: false,
         trusted_changed: 0,
-        wireguard: None,
     }
 }
 
 /// Live check used by the UI's background watchdog: is the enabled backend still reachable?
-pub(crate) fn egress_alive(prefs: &Prefs) -> bool {
+pub(crate) fn router_alive(prefs: &Prefs) -> bool {
     if !prefs.enabled {
         return false;
     }
@@ -561,30 +535,23 @@ pub(crate) fn egress_alive(prefs: &Prefs) -> bool {
                 _ => false,
             }
         }
-        Backend::Proxy => match ProxySpec::parse(&prefs.proxy) {
-            Ok(spec) if spec.is_http() => super::address_listening(&spec.host, spec.port),
-            Ok(spec) if spec.is_socks() => super::ensure_socks_proxy_bridge(&spec)
-                .map(|port| super::proxy_listening(port) && super::address_listening(&spec.host, spec.port))
-                .unwrap_or(false),
-            _ => false,
-        },
-        Backend::Tor => {
-            super::address_listening("127.0.0.1", prefs.tor_port)
-                && super::ensure_tor_bridge(prefs.tor_port)
-                    .map(super::proxy_listening)
-                    .unwrap_or(false)
-        }
-        Backend::WireGuard => {
-            let tunnel = if prefs.wg_tunnel.trim().is_empty() {
-                match wg_config_summary(prefs) {
-                    Ok(summary) => summary.tunnel,
-                    Err(_) => return false,
+        Backend::Proxy => match ProxySpec::parse(&pool::active_proxy_url(&prefs.proxy)) {
+            Ok(spec) => {
+                let route = if spec.is_socks() {
+                    match super::ensure_socks_proxy_bridge(&spec) {
+                        Ok(port) => Route::Proxy(port),
+                        Err(_) => return false,
+                    }
+                } else {
+                    Route::Url(spec.url())
+                };
+                match probe_route(route, Instant::now() + Duration::from_secs(6), Duration::from_secs(3)) {
+                    Ok(trace) => trace.is_complete(),
+                    Err(_) => false,
                 }
-            } else {
-                prefs.wg_tunnel.trim().to_owned()
-            };
-            wg_tunnel_active(&tunnel) && wg_status_verified(&tunnel)
-        }
+            }
+            Err(_) => false,
+        },
     }
 }
 
@@ -670,7 +637,6 @@ pub(crate) fn finish_install(cli: &Path, port: u16, trusted: u8, verb: &str, ste
             restart_engine: true,
             enable_routing: false,
             trusted_changed: trusted,
-            wireguard: None,
         };
     }
     restore_trusted_warp(cli, trusted);
@@ -686,20 +652,14 @@ pub(crate) fn finish_install(cli: &Path, port: u16, trusted: u8, verb: &str, ste
         restart_engine: false,
         enable_routing: false,
         trusted_changed: 0,
-        wireguard: None,
     }
 }
 
 pub(crate) fn job_install(prefs: Prefs, step: &dyn Fn(Msg)) -> Outcome {
     if prefs.backend != Backend::Warp {
         return fail_outcome(
-            "Install is only for Cloudflare WARP. WireGuard, proxies and Tor are installed by their own apps.",
-            Some(match prefs.backend {
-                Backend::Proxy => proxy_report(&prefs),
-                Backend::Tor => tor_report(&prefs),
-                Backend::WireGuard => wireguard_report(&prefs),
-                Backend::Warp => Report::default(),
-            }),
+            "Install is only for Cloudflare WARP. Proxy servers are run by their own providers and apps.",
+            Some(proxy_report(&prefs)),
         );
     }
     let port = prefs.port;
@@ -719,7 +679,6 @@ pub(crate) fn job_install(prefs: Prefs, step: &dyn Fn(Msg)) -> Outcome {
                     restart_engine: false,
                     enable_routing: false,
                     trusted_changed: 0,
-                    wireguard: None,
                 }
             }
         };
@@ -735,7 +694,6 @@ pub(crate) fn job_install(prefs: Prefs, step: &dyn Fn(Msg)) -> Outcome {
                 restart_engine: false,
                 enable_routing: false,
                 trusted_changed: 0,
-                wireguard: None,
             };
         }
     };
@@ -753,7 +711,6 @@ pub(crate) fn job_install(prefs: Prefs, step: &dyn Fn(Msg)) -> Outcome {
                 restart_engine: false,
                 enable_routing: false,
                 trusted_changed: 0,
-                wireguard: None,
             }
         }
     }

@@ -186,7 +186,11 @@ impl ConnectHost for App {
         self.composer_ext.pickers.load_config(list);
         crate::plugin_host::services::app_meta::update_from_config(list);
     }
-    fn load_models(&mut self, list: &Value) { self.composer_ext.pickers.load_models(list); }
+    fn load_models(&mut self, list: &Value) {
+        self.composer_ext.pickers.load_models(list);
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::usage::probe::sync_catalog_models(self);
+    }
     fn load_agents(&mut self, list: &Value) { self.composer_ext.pickers.load_agents(list); }
 
     fn try_apply_cached_picker_list(&mut self, list: PickerList, content_id: u64) -> bool {
@@ -212,7 +216,13 @@ impl ConnectHost for App {
         }
     }
 
-    fn finish_picker_batch(&mut self) { self.composer_ext.pickers.sync_model_groups(); }
+    fn finish_picker_batch(&mut self) {
+        self.composer_ext.pickers.sync_model_groups();
+        // Snapshots the live catalog's default free models (`opencode`, free, non-speed) for the
+        // strict free-usage probe so recovery verifies exactly the models the picker offers.
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::usage::probe::sync_catalog_models(self);
+    }
     fn reveal_models(&mut self, keys: &[String]) { self.composer_ext.pickers.prefs.set_visibility(keys.iter().map(String::as_str), true); }
 
     fn apply_connected_model(&mut self, key: &str, variant: Option<&str>, scope: Option<&str>, tx: &mut Tx) {

@@ -1,10 +1,11 @@
 //! Reset usage worker (`--usage-reset-worker <config>`) for Windows and Linux.
 //!
 //! Runs in its own console/session before the desktop runtime starts: waits for the app to close,
-//! stops the bundled background engine, checks free usage with the bundled CLI on an isolated
-//! profile, rotates Cloudflare WARP (reusing the Egress router's WARP/route helpers) when the
-//! current address is still limited, clears only the saved free-tier sign-in after verified
-//! success, then relaunches SKUYCODE and writes `usage-reset-result.json` next to the app database.
+//! stops the bundled background engine, checks free usage on the current exit with the bundled CLI
+//! on an isolated profile, then runs SkuyRouter's shared combined Cloudflare WARP + Proxy Pool
+//! recovery (skipping WARP registration only during its cooldown), clears only the saved
+//! free-tier sign-in after verified success, persists the winning route prefs, then relaunches
+//! SKUYCODE and writes `usage-reset-result.json` next to the app database.
 
 use std::ffi::OsStr;
 #[cfg(windows)]
@@ -16,7 +17,9 @@ use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+#[cfg(not(windows))]
+use std::time::Instant;
 
 use serde_json::Value;
 #[cfg(windows)]
@@ -29,9 +32,8 @@ use windows_sys::Win32::System::Console::{
 #[cfg(windows)]
 use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
 
-use crate::rotation_guard;
 use crate::usage::probe::{self as usage_probe, Usage};
-use crate::skuycode::router::{self as skuycode_router, Route, WarpMode};
+use crate::skuycode::router::{self as skuycode_router, Route};
 
 mod flow;
 use flow::{relaunch, reset};
@@ -250,7 +252,7 @@ fn banner(con: &mut Console) {
     con.line_col("  W A Z I   C O D E", ATTR_CYAN);
     con.line_col("  Reset usage", ATTR_NORMAL);
     con.blank();
-    con.info("  Rotating the Cloudflare WARP address and checking whether free usage is available again.");
+    con.info("  Trying Cloudflare WARP and verified Proxy Pool exits, then checking whether free usage is available again.");
     con.blank();
 }
 
@@ -261,7 +263,6 @@ struct Config {
     restart_args: Vec<String>,
     restart_cwd: PathBuf,
     result_path: PathBuf,
-    warp_cli: Option<PathBuf>,
 }
 
 fn load_config(path: &Path) -> Result<Config, String> {
@@ -290,7 +291,6 @@ fn load_config(path: &Path) -> Result<Config, String> {
         restart_args,
         restart_cwd: required("restartCwd")?,
         result_path: required("resultPath")?,
-        warp_cli: optional("warpCli"),
     })
 }
 
@@ -320,12 +320,21 @@ fn write_result(path: &Path, ok: bool, message: &str) {
     let _ = std::fs::write(path, payload);
 }
 
+enum ResetWinner {
+    /// Verified Cloudflare WARP exit on its local proxy port; `trusted_changed` records the
+    /// trusted-network toggles switched off for the reset.
+    Warp { port: u16, trusted_changed: u8 },
+    /// Verified Proxy exit (or still-working current proxy when `selected` is `None`).
+    Proxy {
+        selected: Option<String>,
+        pool_cache: Vec<String>,
+    },
+}
+
 struct ResetOutcome {
     result: Result<(), String>,
-    /// The local WARP proxy port, when WARP is left connected in local proxy mode.
-    proxy_port: Option<u16>,
-    /// WARP trusted-network toggles SKUYCODE switched off so WARP stays connected during the reset.
-    trusted_changed: u8,
+    /// Winning route to persist in `skuyrouter.json` before relaunching; `None` on failure.
+    winner: Option<ResetWinner>,
 }
 
 fn run(con: &mut Console, config_path: &Path) -> i32 {
@@ -360,44 +369,41 @@ fn run(con: &mut Console, config_path: &Path) -> i32 {
         Some(probe) => reset(con, &cfg, &probe),
         None => ResetOutcome {
             result: Err("the bundled OpenCode CLI was not found, so free usage cannot be verified.".into()),
-            proxy_port: None,
-            trusted_changed: 0,
+            winner: None,
         },
     };
 
     let ok = outcome.result.is_ok();
     let message = outcome.result.as_ref().err().cloned().unwrap_or_default();
+    let proxy_port = match &outcome.winner {
+        Some(ResetWinner::Warp { port, trusted_changed }) => {
+            skuycode_router::enable_routing_pref(*port, *trusted_changed);
+            Some(*port)
+        }
+        Some(ResetWinner::Proxy { selected, pool_cache }) => {
+            skuycode_router::enable_proxy_routing_pref(selected.as_deref(), pool_cache);
+            None
+        }
+        None => None,
+    };
     con.blank();
     if ok {
         con.ok("done. SKUYCODE is starting again.");
+        if let Some(port) = proxy_port {
+            con.step(format!("engine routing is on for the new Cloudflare WARP address (127.0.0.1:{port})."));
+        } else {
+            con.step("engine routing is on for the verified Proxy exit.");
+        }
     } else {
         con.bad(&message);
         con.info("  SKUYCODE reopens; the free-limit panel stays until a reset succeeds.");
-        con.info("  OpenCode Zen counts free usage per network address (IP) per UTC day; it resets at 00:00 UTC.");
-        con.info("  Shared Cloudflare WARP addresses are often already used up; another rotation may not help today.");
-        con.info("  Wait for 00:00 UTC, switch to another network (for example a phone hotspot), or connect a paid provider.");
+        con.info(format!("  {}", usage_probe::QUOTA_GUIDANCE));
     }
     write_result(&cfg.result_path, ok, &message);
-    if ok {
-        match outcome.proxy_port {
-            Some(port) => {
-                // Keep the relaunched app's engine on the fresh WARP address even if Egress
-                // routing was off before the reset.
-                skuycode_router::enable_routing_pref(port, outcome.trusted_changed);
-                con.step(format!("engine routing is on for the new address (127.0.0.1:{port})."));
-            }
-            None => {
-                skuycode_router::remember_trusted_restore(outcome.trusted_changed);
-                if outcome.trusted_changed != 0 {
-                    con.step("WARP trusted-network auto-off is recorded for later restore.");
-                }
-            }
-        }
-    }
 
     con.blank();
     con.step("starting SKUYCODE again...");
-    match relaunch(&cfg, outcome.proxy_port) {
+    match relaunch(&cfg, proxy_port) {
         Ok(()) => con.ok("SKUYCODE launch requested."),
         Err(err) => {
             con.bad(format!("Launch failed: {err}"));

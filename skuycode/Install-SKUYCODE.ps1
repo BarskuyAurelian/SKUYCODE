@@ -10,6 +10,9 @@ $files = @('SKUYCODE.exe','SKUYCODE Connect.exe','gh.exe','GitHub-CLI-LICENSE.tx
 foreach ($file in $files) {
     if (!(Test-Path -LiteralPath (Join-Path $PSScriptRoot $file) -PathType Leaf)) { throw "Missing $file. Extract the whole ZIP first." }
 }
+foreach ($required in @('Bundled/skills','Bundled/word/package.json','Bundled/office/uv.lock')) {
+    if (!(Test-Path -LiteralPath (Join-Path $PSScriptRoot $required))) { throw "Missing $required. Extract the whole ZIP first." }
+}
 if (Get-Process -Name 'SKUYCODE' -ErrorAction SilentlyContinue) {
     throw 'SKUYCODE is currently running. Close it first, then run Install.bat again.'
 }
@@ -23,6 +26,15 @@ foreach ($file in $files) {
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $to) | Out-Null
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $to -Force
 }
+function Copy-SKUYCODETree([string]$From, [string]$To) {
+    New-Item -ItemType Directory -Force -Path $To | Out-Null
+    Get-ChildItem -LiteralPath $From -Force | ForEach-Object {
+        $target = Join-Path $To $_.Name
+        if ($_.PSIsContainer) { Copy-SKUYCODETree $_.FullName $target }
+        else { Copy-Item -LiteralPath $_.FullName -Destination $target -Force }
+    }
+}
+Copy-SKUYCODETree (Join-Path $PSScriptRoot 'Bundled') (Join-Path $dst 'Bundled')
 function New-SKUYCODEShortcut([string]$Path) {
     $link = (New-Object -ComObject WScript.Shell).CreateShortcut($Path)
     $link.TargetPath = $exe

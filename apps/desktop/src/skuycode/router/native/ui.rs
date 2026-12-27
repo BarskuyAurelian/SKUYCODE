@@ -1,103 +1,411 @@
+use super::super::worker::{POOL_MIN, PoolKind};
 use super::*;
+use rune_kit::TextArea;
 
-fn status_text(state: &RouterState) -> String {
-    let prefs = &state.prefs;
-    let routing = if prefs.enabled { "On" } else { "Off" };
-    let auto = if prefs.auto { "On" } else { "Off" };
-    let watch = if prefs.enabled && state.proxy_alive == Some(false) {
-        if prefs.backend == Backend::Warp {
-            "\nThe Cloudflare WARP route is not reachable: the tunnel itself (not only the WARP service status) must pass a real WARP trace. Use Repair WARP, then turn Routing off and on again.".to_owned()
-        } else {
-            format!(
-                "\nThe {} route is not reachable. Check it and turn Routing off and on again.",
-                prefs.backend.label()
-            )
-        }
-    } else {
-        String::new()
-    };
-    let trusted = if prefs.trusted_restore != 0 {
-        let kinds = super::super::trusted_mask_label(prefs.trusted_restore);
-        if prefs.enabled {
-            format!(
-                "\nWARP trusted-network auto-off ({kinds}) is off while routing is on; it is restored when Routing is turned off."
-            )
-        } else {
-            format!("\nRestoring WARP trusted-network auto-off ({kinds}).")
-        }
-    } else {
-        String::new()
-    };
-    let cooldown = match &state.cooldown {
-        Some(cd) => format!("\n{}", rotation_guard::wait_message(cd, rotation_guard::now_ms())),
-        None => String::new(),
-    };
-    let Some(report) = &state.report else {
-        return format!(
-            "Backend {} · Routing {routing}\nOpen Refresh to check the route.{watch}{trusted}{cooldown}",
-            prefs.backend.label()
-        );
-    };
-    let detail = if report.detail.is_empty() {
-        String::new()
-    } else {
-        format!("\n{}", report.detail)
-    };
-    if report.backend == "warp" {
-        let auto_line = format!("Routing {routing} · Auto-rotate {auto}");
-        if report.cli.is_none() {
-            return format!(
-                "Cloudflare WARP is not installed yet.\n{auto_line} · 127.0.0.1:{}{watch}{trusted}{cooldown}",
-                prefs.port
-            );
-        }
-        let service = if report.connected { "Connected" } else { "Disconnected" };
-        let managed = if report.managed {
-            " (organization managed · rotation disabled)"
-        } else {
-            ""
-        };
-        let tunnel = if !report.tunnel.is_empty() {
-            report.tunnel.clone()
-        } else if report.tunnel_ok {
-            "OK".to_owned()
-        } else {
-            "DOWN · not checked yet".to_owned()
-        };
-        let owner = if report.port_owner.is_empty() {
-            String::new()
-        } else {
-            format!(" · port owner: {}", report.port_owner)
-        };
-        let ip = if report.ip.is_empty() { "—".to_owned() } else { report.ip.clone() };
-        let warp = if report.warp.is_empty() { "—".to_owned() } else { report.warp.clone() };
-        return format!(
-            "WARP {} · {} · 127.0.0.1:{}\nService: {service}{managed} · Tunnel: {tunnel}{owner}\n{ip} · warp={warp}\n{auto_line}{detail}{watch}{trusted}{cooldown}",
-            report.version, report.mode, report.port
-        );
+fn status_color(state: &RouterState, p: &Pal) -> rune::Color {
+    match &state.mode {
+        RouterMode::On { .. } if state.proxy_alive != Some(false) => p.success,
+        RouterMode::On { .. } | RouterMode::NeedsAttention { .. } => p.warning,
+        _ => p.text,
     }
-    let conn = if report.connected { "Ready" } else { "Not ready" };
-    let ip = if report.ip.is_empty() { "—".to_owned() } else { report.ip.clone() };
-    let warp = if report.warp.is_empty() { "—".to_owned() } else { report.warp.clone() };
-    format!(
-        "{} · {} · {conn}\n{ip} · warp={warp}\nRouting {routing}{detail}{watch}{trusted}{cooldown}",
-        prefs.backend.label(),
-        report.mode
-    )
 }
 
-fn backend_hint(backend: Backend) -> &'static str {
-    match backend {
-        Backend::Warp => "Routes the engine through Cloudflare WARP's local proxy. WARP's service status is checked separately from tunnel health: a real WARP trace must pass through 127.0.0.1. Auto-rotate gets a fresh address when free usage is limited; every new address is verified before SKUYCODE switches to it. If WARP is stuck, use Repair WARP.",
-        Backend::Proxy => "Send the engine through your own HTTP(S) or SOCKS5 proxy. SOCKS5 runs through a local loopback bridge. Credentials stay on this PC and are never shown in diagnostics.",
-        Backend::Tor => "Use your system Tor's SOCKS port (default 9050) through a local bridge. Rotation needs Tor's ControlPort (9051) with cookie or password auth; each new exit is verified for free usage before it is kept.",
-        Backend::WireGuard => "Activate a full-tunnel WireGuard .conf with the system WireGuard tools (the WireGuard app on Windows, wg-quick on Linux); the engine then goes direct through that system tunnel. This backend is not rotated automatically.",
+fn mode_status(s: &App, state: &RouterState) -> String {
+    let prefs = &state.prefs;
+    let mut out = format!(
+        "Status: {} — routing {}.",
+        mode_label(&state.mode),
+        if prefs.enabled { format!("on via {}", prefs.backend.label()) } else { "off".into() }
+    );
+    if let Some(reason) = state.mode.attention_reason() {
+        out.push_str(&format!("\n{reason}"));
     }
+    let watch = if prefs.enabled && state.proxy_alive == Some(false) {
+        format!(
+            "\nThe {} route is not reachable (it did not pass a real trace). SkuyRouter is failing closed so the engine does not go direct. Check the route or press Reconnect.",
+            prefs.backend.label()
+        )
+    } else {
+        String::new()
+    };
+    out.push_str(&watch);
+    if prefs.trusted_restore != 0 {
+        let kinds = super::super::trusted_mask_label(prefs.trusted_restore);
+        if prefs.enabled {
+            out.push_str(&format!(
+                "\nWARP trusted-network auto-off ({kinds}) is off while routing is on; it is restored when routing is turned off."
+            ));
+        } else {
+            out.push_str(&format!("\nWARP trusted-network auto-off ({kinds}) is being restored."));
+        }
+    }
+    if let Some(cd) = &state.cooldown {
+        out.push_str(&format!("\n{}", rotation_guard::wait_message(cd, rotation_guard::now_ms())));
+    }
+    if let Some(line) = crate::free_limit::status_line(s) {
+        out.push_str(&format!("\n{line}"));
+    }
+    out
+}
+
+fn warp_installed(state: &RouterState) -> bool {
+    !state.report.as_ref().filter(|r| r.backend == "warp").is_some_and(|r| r.cli.is_none())
+}
+
+fn warp_detail(state: &RouterState) -> String {
+    let prefs = &state.prefs;
+    let Some(report) = state.report.as_ref().filter(|r| r.backend == "warp") else {
+        return format!(
+            "No WARP check yet. The local proxy port is 127.0.0.1:{}. Press Refresh to check installation, service and tunnel health.",
+            prefs.port
+        );
+    };
+    if report.cli.is_none() {
+        return "Cloudflare WARP is not installed yet. Use Install Cloudflare WARP to install it.".into();
+    }
+    let service = if report.connected { "Connected" } else { "Disconnected" };
+    let managed = if report.managed { " (organization managed · rotation disabled)" } else { "" };
+    let tunnel = if !report.tunnel.is_empty() {
+        report.tunnel.clone()
+    } else if report.tunnel_ok {
+        "OK".into()
+    } else {
+        "DOWN — not checked yet".into()
+    };
+    let owner = if report.port_owner.is_empty() {
+        String::new()
+    } else {
+        format!(" · port owner: {}", report.port_owner)
+    };
+    let ip = if report.ip.is_empty() { "-" } else { &report.ip };
+    let warp = if report.warp.is_empty() { "-" } else { &report.warp };
+    let mut out = format!(
+        "Cloudflare WARP {} · {} · 127.0.0.1:{}\nService: {service}{managed}\nTunnel: {tunnel}{owner}\nAddress: {ip} · warp={warp}",
+        report.version, report.mode, report.port
+    );
+    if !report.detail.is_empty() {
+        out.push_str(&format!("\n{}", report.detail));
+    }
+    out
+}
+
+fn proxy_detail(state: &RouterState) -> String {
+    let prefs = &state.prefs;
+    let mut out = String::new();
+    if prefs.proxy.trim().is_empty() {
+        out.push_str("No working proxy exit selected yet.\n");
+    } else {
+        let shown = match super::super::ProxySpec::parse(&super::super::active_proxy_url(&prefs.proxy)) {
+            Ok(spec) => spec.redacted(),
+            Err(_) => "(invalid proxy URL)".into(),
+        };
+        out.push_str(&format!("Active exit: {shown} (credentials hidden)\n"));
+    }
+    if let Some(report) = state.report.as_ref().filter(|r| r.backend == "proxy") {
+        out.push_str(&format!(
+            "Route: {} · {}\n",
+            report.mode,
+            if report.connected { "ready" } else { "not ready" }
+        ));
+        if !report.detail.is_empty() {
+            out.push_str(&format!("{}\n", report.detail));
+        }
+    }
+    out
+}
+
+fn pool_detail(state: &RouterState) -> String {
+    let kind = match state.prefs.pool_auto {
+        true => "Auto pool",
+        false => "Manual pool",
+    };
+    let Some(pool) = &state.pool else {
+        return format!("{kind}: not checked since the last change. Verify or fetch to see real results.");
+    };
+    let label = match pool.kind {
+        PoolKind::Manual => "Manual verification",
+        PoolKind::Auto => "Auto fetch",
+        PoolKind::Rotate => "Rotate test",
+    };
+    let mut out = format!(
+        "{label}: tested {} · working {} · failed {}.\n",
+        pool.tested,
+        pool.working.len(),
+        pool.failed
+    );
+    if !pool.detail.is_empty() {
+        out.push_str(&format!("{}\n", pool.detail));
+    }
+    if pool.working.len() < POOL_MIN {
+        out.push_str(&format!(
+            "Only {} working exit{} verified — at least {POOL_MIN} are recommended (Auto needs {POOL_MIN}).\n",
+            pool.working.len(),
+            if pool.working.len() == 1 { "" } else { "s" }
+        ));
+    }
+    for (idx, item) in pool.working.iter().take(8).enumerate() {
+        let selected = pool.selected.as_deref() == Some(item.bare.as_str());
+        out.push_str(&format!(
+            "{}. {} · {} ms{}\n",
+            idx + 1,
+            item.bare,
+            item.latency_ms,
+            if selected { " · selected" } else { "" }
+        ));
+    }
+    if pool.working.len() > 8 {
+        out.push_str(&format!("... and {} more working exits.\n", pool.working.len() - 8));
+    }
+    out
+}
+
+fn mode_note(state: &RouterState, tab: Backend) -> Option<String> {
+    if state.prefs.enabled && state.prefs.backend != tab {
+        Some(format!(
+            "Routing is currently on via {}. Turn routing off to switch to {}.",
+            state.prefs.backend.label(),
+            tab.label()
+        ))
+    } else {
+        None
+    }
+}
+
+fn select_tab(s: &mut App, backend: Backend) {
+    if busy(s) {
+        return;
+    }
+    let mut spawn_status = false;
+    {
+        let state = s.kernel.slots.get_mut(&STATE);
+        if state.tab == Some(backend) {
+            return;
+        }
+        state.tab = Some(backend);
+        if !state.prefs.enabled && state.prefs.backend != backend {
+            state.prefs.backend = backend;
+            state.report = None;
+            state.proxy_alive = None;
+            save_prefs(&state.prefs);
+            spawn_status = backend == Backend::Warp;
+        }
+    }
+    if spawn_status {
+        spawn_job(s, Job::Status);
+    }
+}
+
+fn warp_panel(mut card: El, p: &Pal, k: &rune_kit::Kit, state: &RouterState, working: bool) -> El {
+    let prefs = &state.prefs;
+    let report = state.report.as_ref().filter(|r| r.backend == "warp");
+    let installed = warp_installed(state);
+    let managed = prefs.backend == Backend::Warp && report.is_some_and(|r| r.managed);
+    let mine = !prefs.enabled || prefs.backend == Backend::Warp;
+    let waiting = working || (!installed && prefs.backend == Backend::Warp);
+    card = card.child(
+        text(warp_detail(state))
+            .font(widgets::BODY)
+            .color(p.muted)
+            .wrap(),
+    );
+    if let Some(note) = mode_note(state, Backend::Warp) {
+        card = card.child(text(note).font(widgets::BODY).color(p.warning).wrap());
+    }
+    if installed && report.is_none() {
+        card = card.child(text("Press Refresh to check Cloudflare WARP on this PC.").font(widgets::BODY).color(p.muted).wrap());
+    }
+    let proxy_configured = proxy_pool_configured(prefs);
+    let cooldown_until = state
+        .cooldown
+        .as_ref()
+        .map(|cd| cd.until)
+        .filter(|until| *until > rotation_guard::now_ms());
+    let repair_allowed = prefs.backend == Backend::Warp
+        && installed
+        && (state.proxy_alive == Some(false)
+            || ((prefs.enabled || report.is_some_and(|r| r.connected))
+                && report.is_some_and(|r| !r.tunnel_ok)));
+    let mut actions = row().mt(6.0).w_full().center_y().gap(6.0).child(
+        widgets::button("Refresh", ButtonVariant::Ghost)
+            .disabled(waiting || !mine)
+            .on_press(|s: &mut App, _tx: &mut Tx| {
+                spawn_job(s, Job::Status);
+            })
+            .build(k)
+            .key("skuycode-router-warp-refresh"),
+    );
+    if installed && !managed {
+        let (label, cooling) = match cooldown_until {
+            Some(until) if proxy_configured => (
+                format!("Rotate IP · WARP paused until {}", rotation_guard::time_label(until)),
+                false,
+            ),
+            Some(until) => (
+                format!("Rotate IP · paused until {}", rotation_guard::time_label(until)),
+                true,
+            ),
+            None => ("Rotate IP".to_owned(), false),
+        };
+        actions = actions.child(
+            widgets::button(label, ButtonVariant::Contrast)
+                .disabled(working || cooling || prefs.backend != Backend::Warp)
+                .on_press(|s: &mut App, _tx: &mut Tx| {
+                    spawn_job(s, Job::Rotate { auto: false });
+                })
+                .build(k)
+                .key("skuycode-router-warp-rotate"),
+        );
+    }
+    if repair_allowed {
+        actions = actions.child(
+            widgets::button("Repair WARP", ButtonVariant::Contrast)
+                .disabled(working)
+                .on_press(|s: &mut App, _tx: &mut Tx| {
+                    spawn_job(s, Job::Repair);
+                })
+                .build(k)
+                .key("skuycode-router-warp-repair"),
+        );
+    }
+    if !installed {
+        actions = actions.child(
+            widgets::button("Install Cloudflare WARP", ButtonVariant::Contrast)
+                .disabled(working || !mine)
+                .on_press(|s: &mut App, _tx: &mut Tx| {
+                    spawn_job(s, Job::Install);
+                })
+                .build(k)
+                .key("skuycode-router-warp-install"),
+        );
+    }
+    card.child(actions)
+}
+
+fn proxy_panel(mut card: El, p: &Pal, k: &rune_kit::Kit, state: &RouterState, working: bool) -> El {
+    let prefs = &state.prefs;
+    let mine = !prefs.enabled || prefs.backend == Backend::Proxy;
+    card = card.child(text(proxy_detail(state)).font(widgets::BODY).color(p.muted).wrap());
+    card = card.child(text(pool_detail(state)).font(widgets::BODY).color(p.text).wrap());
+    if let Some(note) = mode_note(state, Backend::Proxy) {
+        card = card.child(text(note).font(widgets::BODY).color(p.warning).wrap());
+    }
+    let mut modes = row().mt(4.0).w_full().center_y().gap(6.0);
+    for (auto, label, key) in [
+        (false, "Manual list", "skuycode-router-proxy-mode-manual"),
+        (true, "Auto pool", "skuycode-router-proxy-mode-auto"),
+    ] {
+        let selected = prefs.pool_auto == auto;
+        modes = modes.child(
+            widgets::button(label, if selected { ButtonVariant::Contrast } else { ButtonVariant::Ghost })
+                .disabled(working || !mine)
+                .on_press(move |s: &mut App, _tx: &mut Tx| {
+                    if busy(s) {
+                        return;
+                    }
+                    let state = s.kernel.slots.get_mut(&STATE);
+                    if state.prefs.pool_auto != auto {
+                        state.prefs.pool_auto = auto;
+                        state.pool = None;
+                        save_prefs(&state.prefs);
+                    }
+                })
+                .build(k)
+                .key(key),
+        );
+    }
+    card = card.child(modes);
+    if prefs.pool_auto {
+        card = card.child(
+            text("Fetches free public HTTP/SOCKS5 proxy lists (no API key), rejects private or reserved targets, and keeps up to 15 exits verified within 120 ms (preferring under 100 ms). Auto mode needs at least 3 working exits and refreshes/replaces dead exits without touching Manual lists.")
+                .font(widgets::BODY)
+                .color(p.muted)
+                .wrap(),
+        );
+    } else {
+        card = card.child(
+            text("Paste one proxy per line (HTTP, HTTPS or SOCKS5; missing port defaults to 80 for HTTP or 1080 for SOCKS5). Up to 15 unique entries are normalized and verified; credentials move to the OS keyring and are never written to skuyrouter.json or diagnostics. Manual mode is never overwritten by public lists.")
+                .font(widgets::BODY)
+                .color(p.muted)
+                .wrap(),
+        );
+        card = card.child(
+            TextArea::new(&state.manual_edit)
+                .auto_grow(3, 8)
+                .wrap_anywhere()
+                .return_inserts_newline(true)
+                .width(None)
+                .label("Manual proxies")
+                .placeholder("http://host:port\nsocks5://user:pass@host:port")
+                .on_edit_opt(|s: &mut App| Some(&mut s.kernel.slots.get_mut(&STATE).manual_edit))
+                .build(k)
+                .key("skuycode-router-proxy-manual"),
+        );
+    }
+    let mut actions = row().mt(6.0).w_full().center_y().gap(6.0);
+    if prefs.pool_auto {
+        actions = actions.child(
+            widgets::button("Fetch & connect Auto pool", ButtonVariant::Contrast)
+                .disabled(working || !mine)
+                .on_press(|s: &mut App, _tx: &mut Tx| {
+                    if busy(s) {
+                        return;
+                    }
+                    let state = s.kernel.slots.get_mut(&STATE);
+                    state.prefs.backend = Backend::Proxy;
+                    save_prefs(&state.prefs);
+                    spawn_job(s, Job::PoolFetch);
+                })
+                .build(k)
+                .key("skuycode-router-proxy-fetch"),
+        );
+    } else {
+        actions = actions.child(
+            widgets::button("Verify & connect manual proxies", ButtonVariant::Contrast)
+                .disabled(working || !mine)
+                .on_press(|s: &mut App, _tx: &mut Tx| {
+                    if busy(s) {
+                        return;
+                    }
+                    let text = {
+                        let state = s.kernel.slots.get_mut(&STATE);
+                        state.prefs.backend = Backend::Proxy;
+                        save_prefs(&state.prefs);
+                        state.manual_edit.text.clone()
+                    };
+                    spawn_job(s, Job::PoolVerify { text });
+                })
+                .build(k)
+                .key("skuycode-router-proxy-verify"),
+        );
+    }
+    actions = actions.child(
+        widgets::button("Refresh", ButtonVariant::Ghost)
+            .disabled(working || !mine || prefs.backend != Backend::Proxy)
+            .on_press(|s: &mut App, _tx: &mut Tx| {
+                spawn_job(s, Job::Status);
+            })
+            .build(k)
+            .key("skuycode-router-proxy-refresh"),
+    );
+    let proxy_configured = proxy_pool_configured(prefs);
+    let rotate_blocked = !proxy_configured || prefs.backend != Backend::Proxy;
+    actions = actions.child(
+        widgets::button("Rotate exit", ButtonVariant::Ghost)
+            .disabled(working || rotate_blocked || !mine)
+            .on_press(|s: &mut App, _tx: &mut Tx| {
+                spawn_job(s, Job::Rotate { auto: false });
+            })
+            .build(k)
+            .key("skuycode-router-proxy-rotate"),
+    );
+    card.child(actions)
 }
 
 /// Redacted, copy-pasteable diagnostics for support: version, install location check, backend
-/// settings (proxy credentials hidden), WARP service vs tunnel health, cooldown and recent steps.
-fn diagnostics_text(state: &RouterState) -> String {
+/// settings (proxy credentials hidden), WARP service vs tunnel health, pool results, cooldown
+/// and recent steps.
+fn diagnostics_text(s: &App) -> String {
+    let state = s.kernel.slots.get(&STATE);
     let prefs = &state.prefs;
     let mut out = String::new();
     out.push_str("SKUYCODE diagnostics\n");
@@ -111,7 +419,8 @@ fn diagnostics_text(state: &RouterState) -> String {
         None => out.push_str("Install: running copy is the default install, or no default install was found.\n"),
     }
     out.push_str(&format!(
-        "Backend: {}\nRouting: {} · Auto-rotate: {}\nRoute health: {}\n",
+        "SkuyRouter mode: {}\nBackend: {}\nRouting: {} · Auto-recover: {}\nRoute health: {}\n",
+        mode_label(&state.mode),
         prefs.backend.label(),
         if prefs.enabled { "On" } else { "Off" },
         if prefs.auto { "On" } else { "Off" },
@@ -121,29 +430,30 @@ fn diagnostics_text(state: &RouterState) -> String {
             None => "not checked",
         }
     ));
+    if let Some(reason) = state.mode.attention_reason() {
+        out.push_str(&format!("Needs attention: {reason}\n"));
+    }
+    if let Some(line) = crate::free_limit::status_line(s) {
+        out.push_str(&format!("{line}\n"));
+    }
     match prefs.backend {
         Backend::Warp => out.push_str(&format!("WARP proxy port: 127.0.0.1:{}\n", prefs.port)),
         Backend::Proxy => {
             let proxy = if prefs.proxy.trim().is_empty() {
                 "not set".to_owned()
             } else {
-                match super::super::ProxySpec::parse(&prefs.proxy) {
-                    Ok(spec) => spec.redacted(),
+                match super::super::ProxySpec::parse(&super::super::active_proxy_url(&prefs.proxy)) {
+                    Ok(spec) => format!("{} (credentials hidden if set)", spec.redacted()),
                     Err(_) => "(invalid proxy URL)".to_owned(),
                 }
             };
-            out.push_str(&format!("Proxy (redacted): {proxy}\n"));
+            out.push_str(&format!(
+                "Proxy: {proxy}\nPool mode: {} · manual saved: {} · auto cache: {}\n",
+                if prefs.pool_auto { "Auto" } else { "Manual" },
+                prefs.pool_manual.len(),
+                prefs.pool_cache.len()
+            ));
         }
-        Backend::Tor => out.push_str(&format!(
-            "Tor SOCKS: 127.0.0.1:{} · control password: {}\n",
-            prefs.tor_port,
-            if prefs.tor_password.is_empty() { "not set" } else { "set (hidden)" }
-        )),
-        Backend::WireGuard => out.push_str(&format!(
-            "WireGuard config: {} · tunnel: {}\n",
-            if prefs.wg_config.trim().is_empty() { "not set" } else { "set" },
-            if prefs.wg_tunnel.trim().is_empty() { "not running" } else { &prefs.wg_tunnel }
-        )),
     }
     if prefs.trusted_restore != 0 {
         out.push_str(&format!(
@@ -151,13 +461,31 @@ fn diagnostics_text(state: &RouterState) -> String {
             super::super::trusted_mask_label(prefs.trusted_restore)
         ));
     }
+    if let Some(pool) = &state.pool {
+        out.push_str(&format!(
+            "Pool report: kind={:?} · auto={} · tested={} · working={} · failed={}\n",
+            pool.kind,
+            pool.auto_mode,
+            pool.tested,
+            pool.working.len(),
+            pool.failed
+        ));
+        if !pool.detail.is_empty() {
+            out.push_str(&format!("Pool detail: {}\n", pool.detail));
+        }
+        for item in pool.working.iter().take(15) {
+            out.push_str(&format!("  - {} · {} ms\n", item.bare, item.latency_ms));
+        }
+    } else {
+        out.push_str("Pool report: none\n");
+    }
     if let Some(report) = &state.report {
         if report.backend == "warp" {
             out.push_str(&format!(
                 "WARP CLI: {}\nWARP version: {}\nWARP mode: {}\n",
                 report.cli.as_deref().unwrap_or("not installed"),
-                if report.version.is_empty() { "—" } else { &report.version },
-                if report.mode.is_empty() { "—" } else { &report.mode }
+                if report.version.is_empty() { "-" } else { &report.version },
+                if report.mode.is_empty() { "-" } else { &report.mode }
             ));
             out.push_str(&format!(
                 "WARP service: {}\nWARP tunnel: {} (ok={})\nWARP proxy listening: {} on 127.0.0.1:{}\n",
@@ -179,8 +507,8 @@ fn diagnostics_text(state: &RouterState) -> String {
             out.push_str(&format!(
                 "WARP managed: {}\nAddress: {} · warp={}\n",
                 if report.managed { "yes" } else { "no" },
-                if report.ip.is_empty() { "—" } else { &report.ip },
-                if report.warp.is_empty() { "—" } else { &report.warp }
+                if report.ip.is_empty() { "-" } else { &report.ip },
+                if report.warp.is_empty() { "-" } else { &report.warp }
             ));
             if !report.detail.is_empty() {
                 out.push_str(&format!("Detail: {}\n", report.detail));
@@ -190,9 +518,12 @@ fn diagnostics_text(state: &RouterState) -> String {
                 "Route: {} · ready={}\nAddress: {} · warp={}\n",
                 report.mode,
                 report.connected,
-                if report.ip.is_empty() { "—" } else { &report.ip },
-                if report.warp.is_empty() { "—" } else { &report.warp }
+                if report.ip.is_empty() { "-" } else { &report.ip },
+                if report.warp.is_empty() { "-" } else { &report.warp }
             ));
+            if !report.detail.is_empty() {
+                out.push_str(&format!("Detail: {}\n", report.detail));
+            }
         }
     } else {
         out.push_str("Report: not checked yet\n");
@@ -221,221 +552,125 @@ pub(super) fn card(s: &App, p: &Pal) -> El {
     let k = &kit(p);
     let state = s.kernel.slots.get(&STATE);
     let working = matches!(state.phase, Phase::Busy { .. });
-    let locked = working || state.prefs.enabled;
-    let installed = match state.prefs.backend {
-        Backend::Warp => state.report.as_ref().is_some_and(|r| r.cli.is_some()),
-        _ => true,
-    };
-    let warp_report = state.report.as_ref().filter(|r| r.backend == "warp");
-    let warp_managed = state.prefs.backend == Backend::Warp && warp_report.is_some_and(|r| r.managed);
-    let rotate_allowed = matches!(state.prefs.backend, Backend::Warp | Backend::Tor) && installed && !warp_managed;
-    let cooldown_until = state
-        .cooldown
-        .as_ref()
-        .map(|cd| cd.until)
-        .filter(|until| *until > rotation_guard::now_ms());
-    let repair_allowed = state.prefs.backend == Backend::Warp
-        && installed
-        && (state.proxy_alive == Some(false)
-            || ((state.prefs.enabled || warp_report.is_some_and(|r| r.connected))
-                && warp_report.is_some_and(|r| !r.tunnel_ok)));
-    let status = status_text(state);
+    let active = active_backend(state);
     let tail: Vec<String> = state.lines.iter().rev().take(3).cloned().collect();
     let mut card = widgets::dialog_card(p, DialogKind::Form)
-        .key("skuycode-egress")
-        .label_static("Egress router")
+        .key("skuycode-router")
+        .label_static("SkuyRouter")
         .px(22.0)
         .pt(22.0)
         .pb(18.0)
         .gap(8.0)
-        .child(text("Egress router").font(TITLE).color(p.text))
+        .child(text("SkuyRouter").font(TITLE).color(p.text))
         .child(
-            text("Route this app's AI traffic through Cloudflare WARP, a proxy, Tor, or a WireGuard tunnel. \
-                  Pick a working backend; SKUYCODE verifies the route before turning it on. Nothing else on this PC changes.")
+            text("Route this app's AI traffic through Cloudflare WARP or your own Proxy (single URL or verified Proxy Pool). SkuyRouter verifies the route with a real trace before turning it on. Nothing else on this PC changes.")
                 .font(widgets::BODY)
                 .color(p.muted)
                 .wrap()
                 .mb(4.0),
         )
-        .child(text(status).font(widgets::BODY_MED).color(p.text).wrap().mb(4.0));
-    for line in tail.iter().rev() {
-        card = card.child(text(line.clone()).font(widgets::BODY).color(p.muted).wrap());
-    }
-    // Backend selector.
-    let mut backend_row = row().mt(6.0).w_full().center_y().gap(6.0);
-    for backend in Backend::ALL {
-        let selected = state.prefs.backend == backend;
-        backend_row = backend_row.child(
-            widgets::button(backend.label(), if selected { ButtonVariant::Contrast } else { ButtonVariant::Ghost })
-                .disabled(locked)
-                .on_press(move |s: &mut App, _tx: &mut Tx| {
-                    if busy(s) {
-                        return;
-                    }
-                    let state = s.kernel.slots.get_mut(&STATE);
-                    if state.prefs.enabled || state.prefs.backend == backend {
-                        return;
-                    }
-                    state.prefs.backend = backend;
-                    state.report = None;
-                    state.lines.clear();
-                    state.proxy_alive = None;
-                    save_prefs(&state.prefs);
-                    spawn_job(s, Job::Status);
-                })
-                .build(k)
-                .key(format!("skuycode-egress-backend-{}", backend.key())),
-        );
-    }
-    card = card
-        .child(backend_row)
-        .child(text(backend_hint(state.prefs.backend)).font(widgets::BODY).color(p.muted).wrap());
-    // Backend configuration fields.
-    match state.prefs.backend {
-        Backend::Proxy => {
-            card = card.child(
-                TextInput::new(&state.proxy_edit)
-                    .width(None)
-                    .placeholder("http://host:port or socks5://user:pass@host:port")
-                    .label("Proxy URL")
-                    .disabled(locked)
-                    .on_edit_opt(|s: &mut App| Some(&mut s.kernel.slots.get_mut(&STATE).proxy_edit))
-                    .on_change(|s: &mut App, _tx: &mut Tx| {
-                        let state = s.kernel.slots.get_mut(&STATE);
-                        state.prefs.proxy = state.proxy_edit.text.trim().to_owned();
-                        save_prefs(&state.prefs);
-                    })
-                    .build(k)
-                    .key("skuycode-egress-proxy"),
-            );
-        }
-        Backend::Tor => {
-            card = card.child(
-                TextInput::new(&state.tor_port_edit)
-                    .width(None)
-                    .placeholder("9050")
-                    .label("Tor SOCKS port")
-                    .disabled(locked)
-                    .on_edit_opt(|s: &mut App| Some(&mut s.kernel.slots.get_mut(&STATE).tor_port_edit))
-                    .on_change(|s: &mut App, _tx: &mut Tx| {
-                        let state = s.kernel.slots.get_mut(&STATE);
-                        if let Ok(port) = state.tor_port_edit.text.trim().parse::<u16>()
-                            && port != 0
-                        {
-                            state.prefs.tor_port = port;
-                            save_prefs(&state.prefs);
-                        }
-                    })
-                    .build(k)
-                    .key("skuycode-egress-tor-port"),
-            );
-        }
-        Backend::WireGuard => {
-            card = card.child(
-                TextInput::new(&state.wg_edit)
-                    .width(None)
-                    .placeholder(r"C:\Users\you\wg-full-tunnel.conf")
-                    .label("WireGuard config path")
-                    .disabled(locked)
-                    .on_edit_opt(|s: &mut App| Some(&mut s.kernel.slots.get_mut(&STATE).wg_edit))
-                    .on_change(|s: &mut App, _tx: &mut Tx| {
-                        let state = s.kernel.slots.get_mut(&STATE);
-                        let next = state.wg_edit.text.trim().to_owned();
-                        if state.prefs.wg_config != next {
-                            state.prefs.wg_config = next;
-                            if !state.prefs.enabled {
-                                state.prefs.wg_tunnel.clear();
-                                state.prefs.wg_started = false;
-                            }
-                            save_prefs(&state.prefs);
-                        }
-                    })
-                    .build(k)
-                    .key("skuycode-egress-wg-config"),
-            );
-        }
-        Backend::Warp => {}
-    }
-    // Action row.
-    let mut actions = row()
-        .mt(8.0)
-        .w_full()
-        .center_y()
-        .gap(6.0)
         .child(
-            widgets::button("Refresh", ButtonVariant::Ghost)
-                .disabled(working)
-                .on_press(|s: &mut App, _tx: &mut Tx| {
-                    spawn_job(s, Job::Status);
-                })
-                .build(k)
-                .key("skuycode-egress-refresh"),
+            text(mode_status(s, state))
+                .font(widgets::BODY_MED)
+                .color(status_color(state, p))
+                .wrap(),
         );
-    if rotate_allowed {
-        let (rotate_label, cooling) = match cooldown_until {
-            Some(until) => (format!("Rotate IP · paused until {}", rotation_guard::time_label(until)), true),
-            None => ("Rotate IP".to_owned(), false),
-        };
-        actions = actions.child(
-            widgets::button(rotate_label, ButtonVariant::Contrast)
-                .disabled(working || cooling)
-                .on_press(|s: &mut App, _tx: &mut Tx| {
-                    spawn_job(s, Job::Rotate { auto: false });
-                })
+    if working && !state.lines.is_empty() {
+        card = card.child(
+            text(format!("Working: {}", state.lines.last().cloned().unwrap_or_default()))
+                .font(widgets::BODY)
+                .color(p.muted)
+                .wrap(),
+        );
+    } else {
+        for line in tail.iter().rev() {
+            card = card.child(text(line.clone()).font(widgets::BODY).color(p.muted).wrap());
+        }
+    }
+    let mut tabs = row().mt(6.0).w_full().center_y().gap(6.0);
+    for backend in Backend::ALL {
+        let selected = active == backend;
+        let key = format!("skuycode-router-tab-{}", backend.key());
+        tabs = tabs.child(
+            widgets::button(backend.label(), if selected { ButtonVariant::Contrast } else { ButtonVariant::Ghost })
+                .disabled(working)
+                .on_press(move |s: &mut App, _tx: &mut Tx| select_tab(s, backend))
                 .build(k)
-                .key("skuycode-egress-rotate"),
+                .key(key),
         );
     }
-    if repair_allowed {
-        actions = actions.child(
-            widgets::button("Repair WARP", ButtonVariant::Contrast)
-                .disabled(working)
-                .on_press(|s: &mut App, _tx: &mut Tx| {
-                    spawn_job(s, Job::Repair);
-                })
-                .build(k)
-                .key("skuycode-egress-repair"),
-        );
-    }
-    if state.prefs.backend == Backend::Warp && !installed {
-        actions = actions.child(
-            widgets::button("Install Cloudflare WARP", ButtonVariant::Contrast)
-                .disabled(working)
-                .on_press(|s: &mut App, _tx: &mut Tx| {
-                    spawn_job(s, Job::Install);
-                })
-                .build(k)
-                .key("skuycode-egress-install"),
-        );
-    }
-    card = card.child(
-        actions
-            .child(spacer())
-            .child(
-                widgets::button("Restart engine", ButtonVariant::Ghost)
-                    .disabled(working)
-                    .on_press(|s: &mut App, _tx: &mut Tx| {
-                        if busy(s) {
-                            return;
-                        }
-                        if restart_engine(s) {
-                            crate::status_toast::say(s, "Egress router", "Restarting the local engine.");
-                        } else {
-                            crate::status_toast::say(
-                                s,
-                                "Egress router",
-                                "No bundled engine to restart. Restart SKUYCODE to apply routing.",
-                            );
-                        }
-                    })
-                    .build(k)
-                    .key("skuycode-egress-restart"),
-            ),
-    );
-    // Bottom row: routing toggle, auto-rotate (WARP only), Done.
-    let mut bottom = row().mt(2.0).w_full().center_y().gap(6.0).child(
+    card = card.child(tabs);
+    card = match active {
+        Backend::Warp => warp_panel(card, p, k, state, working),
+        Backend::Proxy => proxy_panel(card, p, k, state, working),
+    };
+    let mut actions = row().mt(8.0).w_full().center_y().gap(6.0).child(
         widgets::button(
-            if state.prefs.enabled { "Routing · On" } else { "Routing · Off" },
+            if state.prefs.enabled { "Routing · On" } else { "Turn routing on" },
+            if state.prefs.enabled { ButtonVariant::Ghost } else { ButtonVariant::Contrast },
+        )
+        .disabled(working || (!state.prefs.enabled && active == Backend::Warp && !warp_installed(state)))
+        .on_press(move |s: &mut App, _tx: &mut Tx| {
+            if busy(s) {
+                return;
+            }
+            let enabled = s.kernel.slots.get(&STATE).prefs.enabled;
+            if enabled {
+                let restore = {
+                    let state = s.kernel.slots.get_mut(&STATE);
+                    let restore = state.prefs.trusted_restore;
+                    state.prefs.enabled = false;
+                    state.prefs.trusted_restore = 0;
+                    state.proxy_alive = None;
+                    state.watch_rx = None;
+                    save_prefs(&state.prefs);
+                    restore
+                };
+                if spawn_job(s, Job::Deactivate { restore_trusted: restore }) {
+                    crate::status_toast::say(
+                        s,
+                        "SkuyRouter",
+                        "Routing off. Stopping the route and restarting the local engine.",
+                    );
+                }
+            } else {
+                let backend = {
+                    let state = s.kernel.slots.get_mut(&STATE);
+                    let backend = active_backend(state);
+                    if state.prefs.backend != backend {
+                        state.prefs.backend = backend;
+                        save_prefs(&state.prefs);
+                    }
+                    backend
+                };
+                if spawn_job(s, Job::Enable) {
+                    crate::status_toast::say(
+                        s,
+                        "SkuyRouter",
+                        format!("Checking {} before turning routing on.", backend.label()),
+                    );
+                }
+            }
+        })
+        .build(k)
+        .key("skuycode-router-routing"),
+    );
+    if state.prefs.enabled {
+        actions = actions.child(
+            widgets::button("Reconnect", ButtonVariant::Ghost)
+                .disabled(working)
+                .on_press(|s: &mut App, _tx: &mut Tx| {
+                    if spawn_job(s, Job::Enable) {
+                        crate::status_toast::say(s, "SkuyRouter", "Reconnecting the saved route…");
+                    }
+                })
+                .build(k)
+                .key("skuycode-router-reconnect"),
+        );
+    }
+    actions = actions.child(spacer()).child(
+        widgets::button(
+            if state.prefs.auto { "Auto-recover · On" } else { "Auto-recover · Off" },
             ButtonVariant::Ghost,
         )
         .disabled(working)
@@ -443,76 +678,42 @@ pub(super) fn card(s: &App, p: &Pal) -> El {
             if busy(s) {
                 return;
             }
-            let enabled = s.kernel.slots.get(&STATE).prefs.enabled;
-            if enabled {
-                let (restore, wireguard) = {
-                    let state = s.kernel.slots.get_mut(&STATE);
-                    let restore = state.prefs.trusted_restore;
-                    let wireguard = if state.prefs.wg_started && !state.prefs.wg_tunnel.is_empty() {
-                        Some(state.prefs.wg_tunnel.clone())
-                    } else {
-                        None
-                    };
-                    state.prefs.enabled = false;
-                    state.prefs.trusted_restore = 0;
-                    state.prefs.wg_started = false;
-                    state.prefs.wg_tunnel.clear();
-                    state.proxy_alive = None;
-                    state.watch_rx = None;
-                    save_prefs(&state.prefs);
-                    (restore, wireguard)
-                };
-                if spawn_job(s, Job::Deactivate { restore_trusted: restore, wireguard }) {
-                    crate::status_toast::say(
-                        s,
-                        "Egress router",
-                        "Routing off. Stopping the route and restarting the local engine…",
-                    );
-                }
-            } else if spawn_job(s, Job::Enable) {
-                let label = s.kernel.slots.get(&STATE).prefs.backend.label();
-                crate::status_toast::say(
-                    s,
-                    "Egress router",
-                    format!("Checking {label} before turning routing on."),
-                );
-            }
+            let state = s.kernel.slots.get_mut(&STATE);
+            state.prefs.auto = !state.prefs.auto;
+            save_prefs(&state.prefs);
         })
         .build(k)
-        .key("skuycode-egress-routing"),
+        .key("skuycode-router-auto"),
     );
-    if state.prefs.backend == Backend::Warp {
-        bottom = bottom.child(
-            widgets::button(
-                if state.prefs.auto { "Auto-rotate · On" } else { "Auto-rotate · Off" },
-                ButtonVariant::Ghost,
-            )
+    card = card.child(actions);
+    let mut tools = row().w_full().center_y().gap(6.0).child(
+        widgets::button("Restart engine", ButtonVariant::Ghost)
             .disabled(working)
             .on_press(|s: &mut App, _tx: &mut Tx| {
                 if busy(s) {
                     return;
                 }
-                let state = s.kernel.slots.get_mut(&STATE);
-                state.prefs.auto = !state.prefs.auto;
-                save_prefs(&state.prefs);
+                if restart_engine(s) {
+                    crate::status_toast::say(s, "SkuyRouter", "Restarting the local engine.");
+                } else {
+                    crate::status_toast::say(
+                        s,
+                        "SkuyRouter",
+                        "No bundled engine to restart. Restart SKUYCODE to apply routing.",
+                    );
+                }
             })
             .build(k)
-            .key("skuycode-egress-auto"),
-        );
-    }
+            .key("skuycode-router-restart"),
+    );
     let running = crate::skuycode::version::running_version();
-    let mismatch = crate::skuycode::version::install_mismatch();
-    let footer = row()
-        .mt(4.0)
-        .w_full()
-        .center_y()
-        .gap(6.0)
+    tools = tools
         .child(text(format!("SKUYCODE {running}")).font(widgets::BODY).color(p.faint))
         .child(spacer())
         .child(
             widgets::button("Copy diagnostics", ButtonVariant::Ghost)
                 .on_press(|s: &mut App, tx: &mut Tx| {
-                    let text = diagnostics_text(s.kernel.slots.get(&STATE));
+                    let text = diagnostics_text(s);
                     tx.copy_rich(rune::ClipboardContent::new(text));
                     crate::status_toast::say(
                         s,
@@ -521,7 +722,7 @@ pub(super) fn card(s: &App, p: &Pal) -> El {
                     );
                 })
                 .build(k)
-                .key("skuycode-egress-copy-diagnostics"),
+                .key("skuycode-router-copy-diagnostics"),
         )
         .child(
             widgets::button("Check updates", ButtonVariant::Ghost)
@@ -529,19 +730,17 @@ pub(super) fn card(s: &App, p: &Pal) -> El {
                     crate::skuycode::updater::check_now(s, tx);
                 })
                 .build(k)
-                .key("skuycode-egress-check-updates"),
-        );
-    let mut card = card.child(
-        bottom.child(spacer()).child(
+                .key("skuycode-router-check-updates"),
+        )
+        .child(
             widgets::button("Done", ButtonVariant::Contrast)
                 .on_press(|s: &mut App, tx: &mut Tx| close(s, tx))
                 .build(k)
-                .key("skuycode-egress-done")
+                .key("skuycode-router-done")
                 .autofocus(),
-        ),
-    );
-    card = card.child(footer);
-    if let Some(note) = &mismatch {
+        );
+    card = card.child(tools);
+    if let Some(note) = crate::skuycode::version::install_mismatch() {
         card = card.child(
             text(format!("Version warning: {note}"))
                 .font(widgets::BODY)

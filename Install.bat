@@ -4,7 +4,7 @@ title SKUYCODE - Installer
 cd /d "%~dp0"
 
 echo.
-echo  SKUYCODE 0.9.0 - Windows x64 installer
+echo  SKUYCODE 1.9.0 - Windows x64 installer
 echo  ======================================
 echo.
 echo  This installs SKUYCODE for your Windows account only.

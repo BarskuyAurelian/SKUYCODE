@@ -169,7 +169,7 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
         Some(pins) => bar.leading(pins),
         None => bar,
     };
-    // Top tabs hide the sidebar, so the Egress router lives as a trailing titlebar control.
+    // Top tabs hide the sidebar, so SkuyRouter lives as a trailing titlebar control.
     bar = bar.trailing(crate::skuycode::router::titlebar_button(s, p, false));
     if let Some(items) = crate::plugin_host::titlebar_items(s, p) {
         let items = match ui_direction() {

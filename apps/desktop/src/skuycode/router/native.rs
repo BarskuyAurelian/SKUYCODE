@@ -1,5 +1,4 @@
-use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::time::Duration;
+use std::sync::mpsc::{self, Receiver};
 
 use opencode_kernel::{AppOverlays, Feature, KernelBuilder, OverlayRegistration, Slot};
 use opencode_ui::{
@@ -8,16 +7,20 @@ use opencode_ui::{
     widgets::{self, DialogKind, Fit},
 };
 use rune::{El, Key, TextEdit, Tx, row, spacer, text};
-use rune_kit::{ButtonVariant, TextInput};
+use rune_kit::ButtonVariant;
 
-use super::{Backend, Job, Msg, Prefs, Report, load_prefs, save_prefs, worker::run_job};
+use super::{Backend, Job, Msg, Outcome, Prefs, Report, load_prefs, proxy_pool_configured, save_prefs, worker::run_job};
 use crate::{App, pickers::PickerHost as _, rotation_guard};
 
-const ID: &str = "dialog.skuycode.egress";
+mod mode;
+mod poll;
+use mode::{ModeEvent, RouterMode, mode_label, step_mode};
+
+const ID: &str = "dialog.skuycode.skuyrouter";
 const TITLE: rune::TextStyle = rune::TextStyle::new(20.0, 560.0).lh(28.0).tracking(-0.4);
-/// How often the Egress watchdog checks that the enabled route is still reachable.
+/// How often the SkuyRouter watchdog checks that the enabled route still passes a real trace.
 const WATCH_MS: i64 = 8_000;
-/// First wait between automatic rotation attempts after a failure; doubles up to the cap so a
+/// First wait between automatic recovery attempts after a failure; doubles up to the cap so a
 /// Cloudflare registration rate-limit is not hammered while the free-tier limit stays active.
 const AUTO_RETRY_MS: i64 = 60_000;
 const AUTO_RETRY_MAX_MS: i64 = 600_000;
@@ -26,15 +29,14 @@ const AUTO_MIN_GAP_MS: i64 = 10_000;
 /// A rotated route that stays free of limit hits for this long counts as stable and resets the
 /// misfire backoff, so a route that cannot escape the limit slows down instead of looping.
 const AUTO_STABLE_MS: i64 = 180_000;
+/// Minimum gap between automatic Proxy Pool refreshes triggered by the watchdog.
+const AUTO_POOL_REFRESH_GAP_MS: i64 = 60_000;
 
 enum Phase {
     Idle,
     Busy {
         rx: Receiver<Msg>,
-        clears_limit: bool,
-        /// The in-flight rotation was started automatically because a free-tier hold was active.
-        auto_rotate: bool,
-        deactivate: bool,
+        job: Job,
     },
 }
 
@@ -49,30 +51,36 @@ struct RouterState {
     open: bool,
     loaded: bool,
     prefs: Prefs,
+    mode: RouterMode,
+    /// Selected tab in the dialog (independent from the active backend).
+    tab: Option<Backend>,
     phase: Phase,
     lines: Vec<String>,
     report: Option<Report>,
-    /// When the last rotation finished (or started), for the automatic retry interval.
+    pool: Option<super::worker::PoolReport>,
+    /// Proxy Pool report published by the currently running job, applied once on completion.
+    fresh_pool: Option<super::worker::PoolReport>,
+    /// When the last recovery finished (or started), for the automatic retry interval.
     last_auto_ms: i64,
-    /// The free-limit hold the last rotation was for, so a new limit hit is recognised.
+    /// The free-limit hold the last recovery was for, so a new limit hit is recognised.
     last_hold: Option<Option<i64>>,
     /// The latest hold already counted as a relapse, so one hold is only counted once.
     counted_hold: Option<Option<i64>>,
-    /// Whether the last rotation succeeded.
+    /// Whether the last recovery succeeded.
     last_ok: bool,
-    /// Consecutive misfires (failed rotations and limit hits that returned right after a
-    /// successful rotation), for the automatic retry backoff.
+    /// Consecutive misfires (failed recoveries and limit hits that returned right after a
+    /// successful recovery), for the automatic retry backoff.
     auto_failures: u32,
-    /// Whether the enabled route was reachable on the last watchdog check.
-    /// `None` when routing is off or nothing has been checked yet.
+    /// Whether the enabled route passed its last watchdog check (`None` when off or unchecked).
     proxy_alive: Option<bool>,
     /// When the route watchdog last started a check.
     last_watch_ms: i64,
     /// A background liveness check in flight.
     watch_rx: Option<Receiver<bool>>,
-    proxy_edit: TextEdit,
-    tor_port_edit: TextEdit,
-    wg_edit: TextEdit,
+    /// When the Auto Proxy Pool last refreshed automatically.
+    last_pool_refresh_ms: i64,
+    /// Multi-line manual Proxy Pool editor (raw text is never persisted; credentials go to the OS keyring on verify).
+    manual_edit: TextEdit,
     /// Shared IP-rotation cooldown (Cloudflare refused a new registration), refreshed by `poll`.
     cooldown: Option<rotation_guard::Cooldown>,
     last_cooldown_check_ms: i64,
@@ -101,16 +109,16 @@ fn auto_retry_ms(failures: u32) -> i64 {
 
 static STATE: Slot<RouterState> = Slot::new();
 
-pub struct EgressFeature;
+pub struct RouterFeature;
 
-impl Feature<App> for EgressFeature {
+impl Feature<App> for RouterFeature {
     fn id(&self) -> &'static str {
-        "feature.skuycode.egress"
+        "feature.skuycode.router"
     }
 
     fn register(&self, b: &mut KernelBuilder<App>) {
         b.register_slot(&STATE);
-        b.schedule(crate::tick::stage::INGEST_HYDRATE, "skuycode_egress.poll", poll);
+        b.schedule(crate::tick::stage::INGEST_HYDRATE, "skuycode_router.poll", poll::poll);
         b.register_overlay(
             OverlayRegistration::<App>::new(ID)
                 .with_render(crate::overlays::layer::ELEVATED_DIALOG, |s, cx| {
@@ -122,9 +130,9 @@ impl Feature<App> for EgressFeature {
                         close(s, tx)
                     });
                     widgets::sized_modal(
-                        "skuycode-egress",
+                        "skuycode-router",
                         p,
-                        DialogSize::Normal,
+                        DialogSize::Large,
                         Fit::Content,
                         widgets::dialog_window(cx, s.effective_zoom()),
                         panel,
@@ -164,24 +172,28 @@ fn close(s: &mut App, tx: &mut Tx) {
     tx.animated();
 }
 
+fn active_backend(state: &RouterState) -> Backend {
+    state.tab.unwrap_or(state.prefs.backend)
+}
+
 pub fn button(s: &App, p: &Pal) -> El {
     let state = s.kernel.slots.get(&STATE);
     let busy = matches!(state.phase, Phase::Busy { .. });
-    let checking = state.prefs.enabled && state.proxy_alive == Some(false);
+    let attention = matches!(state.mode, RouterMode::NeedsAttention { .. } | RouterMode::Checking | RouterMode::Enabling | RouterMode::Disabling);
     let label = if busy {
-        "Egress router · working…".to_owned()
-    } else if checking {
-        "Egress router · Check".to_owned()
+        "SkuyRouter · working…".to_owned()
+    } else if attention {
+        format!("SkuyRouter · {}", mode_label(&state.mode))
     } else if state.prefs.enabled {
-        format!("Egress router · On ({})", state.prefs.backend.label())
+        format!("SkuyRouter · On ({})", state.prefs.backend.label())
     } else {
-        "Egress router · Off".to_owned()
+        "SkuyRouter · Off".to_owned()
     };
-    let color = if checking { p.warning } else { p.muted };
+    let color = if attention { p.warning } else { p.muted };
     row()
-        .key("skuycode-egress-button")
+        .key("skuycode-router-button")
         .role("button")
-        .label("Egress router")
+        .label("SkuyRouter")
         .center_y()
         .w_full()
         .px(10.0)
@@ -194,30 +206,30 @@ pub fn button(s: &App, p: &Pal) -> El {
         .on_press(|s: &mut App, tx: &mut Tx| open(s, tx))
 }
 
-/// Compact Egress router entry for the titlebar (top tabs and narrow rows, where the sidebar
+/// Compact SkuyRouter entry for the titlebar (top tabs and narrow rows, where the sidebar
 /// footer button is hidden). `true` for the narrow form, which drops the status word.
 pub fn titlebar_button(s: &App, p: &Pal, compact: bool) -> El {
     let state = s.kernel.slots.get(&STATE);
     let busy = matches!(state.phase, Phase::Busy { .. });
-    let checking = state.prefs.enabled && state.proxy_alive == Some(false);
+    let attention = matches!(state.mode, RouterMode::NeedsAttention { .. } | RouterMode::Checking | RouterMode::Enabling | RouterMode::Disabling);
     let (dot, label) = if busy {
-        (p.warning, "Egress · working…")
-    } else if checking {
-        (p.warning, "Egress · Check")
+        (p.warning, "SkuyRouter · working…")
+    } else if attention {
+        (p.warning, "SkuyRouter · attention")
     } else if state.prefs.enabled {
-        (p.success, "Egress · On")
+        (p.success, "SkuyRouter · On")
     } else {
-        (p.faint, "Egress · Off")
+        (p.faint, "SkuyRouter · Off")
     };
     let label = if compact {
-        if busy { "Egress…" } else { "Egress" }
+        if busy { "Router…" } else { "Router" }
     } else {
         label
     };
     row()
-        .key(if compact { "skuycode-egress-titlebar-compact" } else { "skuycode-egress-titlebar" })
+        .key(if compact { "skuycode-router-titlebar-compact" } else { "skuycode-router-titlebar" })
         .role("button")
-        .label("Egress router")
+        .label("SkuyRouter")
         .center_y()
         .gap(6.0)
         .h(28.0)
@@ -226,7 +238,7 @@ pub fn titlebar_button(s: &App, p: &Pal, compact: bool) -> El {
         .hover(p.hover)
         .press_color(p.icon)
         .hover_motion(crate::shell::view::INSTANT, crate::shell::view::INSTANT)
-        .help("Egress router")
+        .help("SkuyRouter")
         .on_press(|s: &mut App, tx: &mut Tx| open(s, tx))
         .child(rune::el().key("dot").size(7.0, 7.0).radius(3.5).fill(dot).a11y_hidden())
         .child(text(label).font(widgets::BODY_MED).color(p.muted).truncate())
@@ -236,6 +248,51 @@ pub fn titlebar_button(s: &App, p: &Pal, compact: bool) -> El {
 /// button re-renders when routing state changes.
 pub(crate) fn stamp(s: &App) -> u64 {
     s.kernel.slots.version(&STATE)
+}
+
+/// Whether a combined recovery rotation is currently running in the SkuyRouter worker.
+pub(crate) fn recovery_running(s: &App) -> bool {
+    let state = s.kernel.slots.get(&STATE);
+    matches!(&state.phase, Phase::Busy { job: Job::Rotate { .. }, .. })
+}
+
+/// Whether SkuyRouter preferences have been hydrated from disk. The free-usage guard waits
+/// for this before deciding whether automatic recovery is configured.
+pub(crate) fn state_loaded(s: &App) -> bool {
+    s.kernel.slots.get(&STATE).loaded
+}
+
+/// Whether the free-usage guard may recover automatically through SkuyRouter's combined
+/// WARP + Proxy Pool exits (routing on and Auto-recover on).
+pub(crate) fn auto_recover_enabled(s: &App) -> bool {
+    let state = s.kernel.slots.get(&STATE);
+    state.loaded && state.prefs.enabled && state.prefs.auto
+}
+
+/// Starts an explicit combined WARP + Proxy Pool recovery from the free-usage panel's
+/// Retry recovery action, even when automatic recovery is off.
+pub(crate) fn try_recovery(s: &mut App) -> Result<(), String> {
+    let wall = rotation_guard::now_ms();
+    {
+        let state = s.kernel.slots.get(&STATE);
+        if matches!(state.phase, Phase::Busy { .. }) {
+            return Err(
+                "SkuyRouter is already working on a route check. Wait for it to finish, then press Retry recovery."
+                    .into(),
+            );
+        }
+        let proxy_configured = proxy_pool_configured(&state.prefs);
+        if let Some(cd) = rotation_guard::active(wall)
+            && !proxy_configured
+        {
+            return Err(rotation_guard::wait_message(&cd, wall));
+        }
+    }
+    if spawn_job(s, Job::Rotate { auto: true }) {
+        Ok(())
+    } else {
+        Err("SkuyRouter could not start the recovery worker. Press Retry recovery again.".into())
+    }
 }
 
 fn busy(s: &App) -> bool {
@@ -250,13 +307,23 @@ fn push_line(state: &mut RouterState, line: String) {
     }
 }
 
+fn is_deactivate(job: &Job) -> bool {
+    matches!(job, Job::Deactivate { .. })
+}
+
 fn spawn_job(s: &mut App, job: Job) -> bool {
     if busy(s) {
         return false;
     }
     if matches!(job, Job::Rotate { .. }) {
         let wall = rotation_guard::now_ms();
-        if let Some(cd) = rotation_guard::active(wall) {
+        let proxy_configured = {
+            let state = s.kernel.slots.get(&STATE);
+            proxy_pool_configured(&state.prefs)
+        };
+        if let Some(cd) = rotation_guard::active(wall)
+            && !proxy_configured
+        {
             let message = rotation_guard::wait_message(&cd, wall);
             {
                 let state = s.kernel.slots.get_mut(&STATE);
@@ -265,18 +332,16 @@ fn spawn_job(s: &mut App, job: Job) -> bool {
                 push_line(state, message.clone());
             }
             if matches!(job, Job::Rotate { auto: false }) {
-                crate::status_toast::say(s, "Egress router", &message);
+                crate::status_toast::say(s, "SkuyRouter", &message);
             }
             return false;
         }
     }
-    let clears_limit = matches!(job, Job::Rotate { .. });
-    let auto_rotate = matches!(job, Job::Rotate { auto: true });
-    let deactivate = matches!(job, Job::Deactivate { .. });
     let prefs = s.kernel.slots.get(&STATE).prefs.clone();
     let (tx, rx) = mpsc::channel::<Msg>();
     let waker = (*s.waker).clone();
-    let spawn = std::thread::Builder::new().name("skuycode-egress".into()).spawn(move || {
+    let job_for_thread = job.clone();
+    let spawn = std::thread::Builder::new().name("skuycode-router".into()).spawn(move || {
         let step_tx = tx.clone();
         let step_waker = waker.clone();
         let step = move |msg: Msg| {
@@ -285,17 +350,38 @@ fn spawn_job(s: &mut App, job: Job) -> bool {
                 w();
             }
         };
-        let outcome = run_job(job, prefs, &step);
-        step(Msg::Done(Box::new(outcome)));
+        match job_for_thread {
+            Job::Rotate { auto } => {
+                let outcome = run_job(Job::Rotate { auto }, prefs, &step);
+                step(Msg::Done(Box::new(outcome)));
+            }
+            other => {
+                let outcome = run_job(other, prefs, &step);
+                step(Msg::Done(Box::new(outcome)));
+            }
+        }
     });
     match spawn {
         Ok(_) => {
             let at = now_ms(s);
             let hold = crate::free_limit::hold_reset(s);
             let state = s.kernel.slots.get_mut(&STATE);
-            state.phase = Phase::Busy { rx, clears_limit, auto_rotate, deactivate };
+            if matches!(job, Job::Deactivate { .. }) {
+                step_mode(state, ModeEvent::DisableStarted);
+            } else if matches!(job, Job::Enable | Job::PoolVerify { .. } | Job::PoolFetch) {
+                step_mode(state, ModeEvent::EnableStarted);
+            } else if matches!(job, Job::Status | Job::Repair | Job::Rotate { .. }) && state.prefs.enabled {
+                step_mode(state, ModeEvent::CheckStarted);
+            }
+            let clears_limit = matches!(job, Job::Rotate { .. });
+            let keeps_pool = matches!(job, Job::PoolVerify { .. } | Job::PoolFetch | Job::Rotate { .. });
+            state.phase = Phase::Busy { rx, job };
             state.watch_rx = None;
+            state.fresh_pool = None;
             state.lines.clear();
+            if !keeps_pool {
+                state.pool = None;
+            }
             if clears_limit {
                 state.last_auto_ms = at;
                 state.last_hold = hold;
@@ -303,15 +389,37 @@ fn spawn_job(s: &mut App, job: Job) -> bool {
             true
         }
         Err(err) => {
-            let state = s.kernel.slots.get_mut(&STATE);
-            push_line(state, format!("Could not start the worker: {err}"));
+            let summary = format!("Could not start the SkuyRouter worker: {err}");
+            let rotate = matches!(job, Job::Rotate { .. });
+            let now = now_ms(s);
+            let mut save = false;
+            {
+                let state = s.kernel.slots.get_mut(&STATE);
+                push_line(state, summary.clone());
+                if rotate {
+                    if state.prefs.enabled {
+                        save = set_attention(state, Some(summary.clone()));
+                    }
+                    step_mode(state, ModeEvent::Failed { reason: summary.clone() });
+                    state.last_auto_ms = now;
+                    state.last_ok = false;
+                    state.auto_failures = state.auto_failures.saturating_add(1);
+                }
+            }
+            if rotate {
+                if save {
+                    save_prefs(&s.kernel.slots.get(&STATE).prefs);
+                }
+                crate::free_limit::recovery_failed(s, &summary);
+                if matches!(job, Job::Rotate { auto: false }) {
+                    crate::status_toast::fail(s, "SkuyRouter", &summary);
+                }
+            }
             false
         }
     }
 }
 
-/// After a successful rotation the old egress address is no longer rate-limited, so drop the
-/// free-tier hold (memory and persisted state) before restarting the engine.
 fn clear_free_limit(s: &mut App) {
     crate::free_limit::clear(s);
 }
@@ -320,276 +428,24 @@ fn restart_engine(_s: &mut App) -> bool {
     crate::servers::sidecar::restart_service()
 }
 
-fn poll(s: &mut App, _now: f64, tx: &mut Tx) -> bool {
-    let mut changed = false;
-    if !s.kernel.slots.get(&STATE).loaded {
-        let prefs = load_prefs();
-        let now = now_ms(s);
-        let state = s.kernel.slots.get_mut(&STATE);
-        state.proxy_edit = TextEdit::new(prefs.proxy.as_str());
-        state.tor_port_edit = TextEdit::new(&prefs.tor_port.to_string());
-        state.wg_edit = TextEdit::new(prefs.wg_config.as_str());
-        state.prefs = prefs;
-        state.loaded = true;
-        state.last_watch_ms = now - WATCH_MS;
-        state.proxy_alive = None;
-        state.cooldown = None;
-        state.last_cooldown_check_ms = 0;
-        changed = true;
+fn report_alive(outcome_ok: bool, enable_routing: bool, report: Option<&Report>) -> Option<bool> {
+    if outcome_ok && enable_routing {
+        return Some(true);
     }
-    loop {
-        let step_result = {
-            let state = s.kernel.slots.get(&STATE);
-            match &state.phase {
-                Phase::Idle => None,
-                Phase::Busy { rx, .. } => Some(rx.try_recv()),
-            }
-        };
-        let Some(result) = step_result else { break };
-        match result {
-            Ok(Msg::Step(line)) => {
-                push_line(s.kernel.slots.get_mut(&STATE), line);
-                changed = true;
-            }
-            Ok(Msg::Done(outcome)) => {
-                let (was_rotate, auto_rotate, deactivate, save) = {
-                    let state = s.kernel.slots.get_mut(&STATE);
-                    let (was_rotate, auto_rotate, deactivate) = match state.phase {
-                        Phase::Busy { clears_limit, auto_rotate, deactivate, .. } => (clears_limit, auto_rotate, deactivate),
-                        Phase::Idle => (false, false, false),
-                    };
-                    state.phase = Phase::Idle;
-                    state.watch_rx = None;
-                    if outcome.ok && outcome.enable_routing {
-                        state.prefs.enabled = true;
-                    }
-                    // WARP trusted-network toggles SKUYCODE switched off so WARP stays connected on
-                    // this network: remember them so Routing off restores them later.
-                    if outcome.trusted_changed != 0 {
-                        state.prefs.trusted_restore |= outcome.trusted_changed;
-                    }
-                    if let Some((tunnel, started)) = &outcome.wireguard {
-                        state.prefs.wg_tunnel = tunnel.clone();
-                        state.prefs.wg_started = *started;
-                    }
-                    let save = (outcome.ok && outcome.enable_routing)
-                        || outcome.trusted_changed != 0
-                        || outcome.wireguard.is_some()
-                        || (deactivate && outcome.ok);
-                    // Refresh route health on every finished job; enabling routing already
-                    // verified the route is live. WARP reports health from its tunnel check
-                    // (proxy mode + connected + listening + real WARP trace), not from the
-                    // service's Connected status alone; the other backends use `connected`.
-                    state.proxy_alive = if !state.prefs.enabled {
-                        None
-                    } else if outcome.ok && outcome.enable_routing {
-                        Some(true)
-                    } else if let Some(report) = &outcome.report {
-                        Some(if report.backend == "warp" {
-                            report.tunnel_ok
-                        } else {
-                            report.connected
-                        })
-                    } else {
-                        state.proxy_alive
-                    };
-                    state.last_watch_ms = *s.now_ms;
-                    state.last_cooldown_check_ms = 0;
-                    if let Some(report) = &outcome.report {
-                        state.report = Some(report.clone());
-                    }
-                    if was_rotate {
-                        state.last_auto_ms = *s.now_ms;
-                        state.last_ok = outcome.ok;
-                        if outcome.ok {
-                            // The hold is cleared below; reset the relapse anchors so the next
-                            // limit hit on the new address is counted even when the provider
-                            // reports the same reset window.
-                            state.last_hold = None;
-                            state.counted_hold = None;
-                        } else {
-                            state.auto_failures = state.auto_failures.saturating_add(1);
-                        }
-                    }
-                    push_line(state, outcome.summary.clone());
-                    (was_rotate, auto_rotate, deactivate, save)
-                };
-                if save {
-                    save_prefs(&s.kernel.slots.get(&STATE).prefs);
-                }
-                changed = true;
-                let auto_continue = if outcome.ok && was_rotate && auto_rotate {
-                    let hold = crate::free_limit::hold_reset(s).is_some();
-                    let session = match &*s.route {
-                        crate::Route::Session { id, .. } => Some(id.to_string()),
-                        _ => None,
-                    };
-                    (hold, session)
-                } else {
-                    (false, None)
-                };
-                if outcome.ok {
-                    crate::status_toast::succeed(s, "Egress router", &outcome.summary);
-                    if was_rotate {
-                        clear_free_limit(s);
-                    }
-                } else {
-                    crate::status_toast::fail(s, "Egress router", &outcome.summary);
-                }
-                let routing_on = s.kernel.slots.get(&STATE).prefs.enabled;
-                if outcome.restart_engine && (deactivate || routing_on) {
-                    if restart_engine(s) {
-                        crate::status_toast::say(
-                            s,
-                            "Egress router",
-                            if deactivate {
-                                "Routing off. Restarting the local engine to go direct."
-                            } else {
-                                "Restarting the local engine so new requests use the new route."
-                            },
-                        );
-                    } else {
-                        crate::status_toast::say(
-                            s,
-                            "Egress router",
-                            "Restart SKUYCODE to apply the new route to the local engine.",
-                        );
-                    }
-                }
-                if let (true, Some(session)) = auto_continue {
-                    // The hold was cleared in this window without a relaunch: say `continue`
-                    // automatically once the restarted engine settles.
-                    crate::usage::reset::arm_continue(s, &session, 5000);
-                }
-                break;
-            }
-            Err(TryRecvError::Empty) => break,
-            Err(TryRecvError::Disconnected) => {
-                let state = s.kernel.slots.get_mut(&STATE);
-                state.phase = Phase::Idle;
-                state.watch_rx = None;
-                push_line(state, "The egress worker stopped unexpectedly.".into());
-                changed = true;
-                break;
-            }
-        }
+    report.map(|r| if r.backend == "warp" { r.tunnel_ok } else { r.connected })
+}
+
+fn init_manual_edit(prefs: &Prefs) -> TextEdit {
+    let text = prefs.pool_manual.join("\n");
+    TextEdit::new(text.as_str())
+}
+
+fn set_attention(state: &mut RouterState, next: Option<String>) -> bool {
+    if state.prefs.needs_attention == next {
+        return false;
     }
-    let wall = rotation_guard::now_ms();
-    {
-        let state = s.kernel.slots.get_mut(&STATE);
-        if refresh_cooldown_state(state, wall, false) {
-            changed = true;
-        }
-    }
-    if let Some(until) = s.kernel.slots.get(&STATE).cooldown.as_ref().map(|cd| cd.until) {
-        let wait = (until - wall).clamp(250, 30_000) as u64;
-        tx.wake_after(Duration::from_millis(wait));
-    }
-    // Background route watchdog: every 8 s while routing is on, a worker thread checks that the
-    // enabled route is still reachable. A dead route shows `Check` in the sidebar/titlebar and a
-    // warning in the status text instead of a stale `On`.
-    if let Some(alive) = {
-        let state = s.kernel.slots.get(&STATE);
-        state.watch_rx.as_ref().and_then(|rx| rx.try_recv().ok())
-    } {
-        let state = s.kernel.slots.get_mut(&STATE);
-        state.watch_rx = None;
-        if state.proxy_alive != Some(alive) {
-            state.proxy_alive = Some(alive);
-            changed = true;
-        }
-    }
-    let watch_start = {
-        let state = s.kernel.slots.get(&STATE);
-        state.loaded
-            && state.prefs.enabled
-            && matches!(state.phase, Phase::Idle)
-            && state.watch_rx.is_none()
-            && now_ms(s).saturating_sub(state.last_watch_ms) >= WATCH_MS
-    };
-    if watch_start {
-        let prefs = s.kernel.slots.get(&STATE).prefs.clone();
-        let (watch_tx, watch_rx) = mpsc::channel::<bool>();
-        let spawned = std::thread::Builder::new()
-            .name("skuycode-egress-watch".into())
-            .spawn(move || {
-                let alive = super::worker::egress_alive(&prefs);
-                let _ = watch_tx.send(alive);
-            })
-            .is_ok();
-        let now = now_ms(s);
-        let state = s.kernel.slots.get_mut(&STATE);
-        state.last_watch_ms = now;
-        if spawned {
-            state.watch_rx = Some(watch_rx);
-            tx.wake_after(Duration::from_millis(200));
-        }
-    } else if s.kernel.slots.get(&STATE).watch_rx.is_some() {
-        tx.wake_after(Duration::from_millis(200));
-    } else {
-        let state = s.kernel.slots.get(&STATE);
-        if state.loaded && state.prefs.enabled && matches!(state.phase, Phase::Idle) {
-            let elapsed = now_ms(s).saturating_sub(state.last_watch_ms).max(0);
-            let remaining = WATCH_MS.saturating_sub(elapsed).max(50);
-            tx.wake_after(Duration::from_millis(remaining as u64));
-        }
-    }
-    // Automatic rotation: unexpired free-tier hold, routing and auto-rotate on, WARP backend only
-    // (only WARP has a free-tier limit tied to its rotating egress address).
-    let hold = crate::free_limit::hold_reset(s);
-    let now = now_ms(s);
-    {
-        let state = s.kernel.slots.get_mut(&STATE);
-        // A successful rotation clears the hold. If a limit hit shows up again within the
-        // stability window, the new route is limited too: count it as a misfire so repeated
-        // relapses back off instead of rotating forever.
-        if hold.is_some() && state.last_hold != hold && state.counted_hold != hold {
-            state.counted_hold = hold;
-            if state.last_ok && now.saturating_sub(state.last_auto_ms) < AUTO_STABLE_MS {
-                state.auto_failures = state.auto_failures.saturating_add(1);
-            }
-        }
-        // No hold for a full stability window: the route is healthy again, so clear the backoff.
-        if hold.is_none()
-            && state.auto_failures > 0
-            && now.saturating_sub(state.last_auto_ms) >= AUTO_STABLE_MS
-        {
-            state.auto_failures = 0;
-        }
-    }
-    let cooldown_active = s.kernel.slots.get(&STATE).cooldown.is_some();
-    let due = {
-        let state = s.kernel.slots.get(&STATE);
-        let elapsed = now.saturating_sub(state.last_auto_ms);
-        let gap = if state.last_hold != hold {
-            // A limit hit we have not rotated for yet. The first re-roll after a rotation that
-            // did not escape the limit is prompt; repeated relapses back off exponentially.
-            if state.last_ok && state.auto_failures > 0 && state.counted_hold == hold {
-                if state.auto_failures <= 1 {
-                    AUTO_MIN_GAP_MS
-                } else {
-                    auto_retry_ms(state.auto_failures - 1)
-                }
-            } else {
-                AUTO_MIN_GAP_MS
-            }
-        } else {
-            auto_retry_ms(state.auto_failures)
-        };
-        state.loaded
-            && state.prefs.enabled
-            && state.prefs.backend == Backend::Warp
-            && state.prefs.auto
-            && matches!(state.phase, Phase::Idle)
-            && hold.is_some()
-            && !cooldown_active
-            && elapsed >= gap
-    };
-    if due {
-        spawn_job(s, Job::Rotate { auto: true });
-        changed = true;
-    }
-    changed
+    state.prefs.needs_attention = next;
+    true
 }
 
 mod ui;

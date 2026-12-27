@@ -4,7 +4,7 @@
 #   packaging/linux/package-skuycode-linux.sh <skuycode-binary> <output-directory>
 #
 # Environment:
-#   OPENCODE_RUNE_VERSION    version the binary was built with (required, e.g. 0.9.0)
+#   OPENCODE_RUNE_VERSION    version the binary was built with (required, e.g. 1.9.0)
 #   SKUYCODE_CLI_DIR             directory holding a fetched Linux `opencode-cli` and
 #                            `opencode-cli.version`; when unset, scripts/fetch-cli.mjs downloads
 #                            the pinned OpenCode CLI 2.6.3 into the package
@@ -139,7 +139,7 @@ cat > "$root/usr/$desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
 Name=SKUYCODE
-Comment=AI coding agent desktop client with Egress IP rotation
+Comment=AI coding agent desktop client with SkuyRouter WARP and Proxy routing
 Exec=/usr/bin/skuycode %u
 Icon=skuycode
 StartupWMClass=opencode-rune
@@ -154,6 +154,20 @@ install -Dm644 "$repo_root/THIRD_PARTY_NOTICES.md" "$root/usr/$doc/THIRD_PARTY_N
 install -Dm644 "$repo_root/skuycode/OpenCode-CLI-LICENSE.txt" "$root/usr/$doc/OpenCode-CLI-LICENSE.txt"
 install -Dm644 "$repo_root/skuycode/skills/LICENSE" "$root/usr/$doc/Superpowers-LICENSE.txt"
 
+# Bundled provisioning assets: the user's skills (Office/Word COM runtimes are Windows-only;
+# Linux gets the skills plus the cross-platform browse MCP setup).
+bundle_skills=$root/usr/share/opencode-rune/Bundled/skills
+for skill in "$repo_root"/skills/*/; do
+  name=$(basename "$skill")
+  [ "$name" = "rune-ui" ] && continue
+  [ -f "$skill/SKILL.md" ] || continue
+  mkdir -p "$bundle_skills/$name"
+  cp -R "$skill/." "$bundle_skills/$name/"
+done
+find "$bundle_skills" -type d -name '__pycache__' -prune -exec rm -rf {} +
+find "$bundle_skills" -type f \( -name '*.pyc' -o -name '.DS_Store' \) -delete
+find "$bundle_skills" -type f -exec chmod 0644 {} +
+
 # Normalize directory modes under usr so a restrictive umask (e.g. 0077) cannot leak 0700 dirs.
 find "$root/usr" -type d -exec chmod 0755 {} +
 
@@ -166,6 +180,7 @@ LC_ALL=C tar --format=ustar --sort=name --owner=0 --group=0 --numeric-owner --mt
 tar_listing=$(zstd -dc "$stem.tar.zst" | tar --numeric-owner -tvf -)
 grep -Eq '^-rwxr-xr-x 0/0 .* bin/skuycode$' <<< "$tar_listing" || die "tar.zst is missing bin/skuycode"
 grep -Eq '^-rwxr-xr-x 0/0 .* share/opencode-rune/opencode-cli$' <<< "$tar_listing" || die "tar.zst is missing the bundled opencode-cli"
+grep -Eq '^-rw-r--r-- 0/0 .* share/opencode-rune/Bundled/skills/[^/]+/SKILL\.md$' <<< "$tar_listing" || die "tar.zst is missing the bundled skills"
 grep -Eq '^-rw-r--r-- 0/0 .* share/applications/skuycode\.desktop$' <<< "$tar_listing" || die "tar.zst is missing the desktop entry"
 
 # 6. AppImage (type 2 runtime pinned to the 20251108 release, verified by SHA-256). Failure to
@@ -249,11 +264,12 @@ Priority: optional
 Installed-Size: $installed_size
 Depends: libc6, libfontconfig1, libxkbcommon0, libwayland-client0, libx11-6, libdbus-1-3
 Recommends: xdg-utils
-Suggests: cloudflare-warp, tor, wireguard-tools, pkexec
+Suggests: cloudflare-warp, polkit
 Description: SKUYCODE desktop client
  SKUYCODE is an independent MIT-licensed desktop client for OpenCode with
- an Egress router (Cloudflare WARP, proxy, Tor, WireGuard), free usage reset
- and /jailbreak prompts written to AGENTS.md for the active model.
+ SkuyRouter (Cloudflare WARP and Proxy Pool routing with combined free-usage
+ recovery), usage reset and /jailbreak prompts written to AGENTS.md for the
+ active model.
 EOF
 chmod 0644 "$root/DEBIAN/control"
 dpkg-deb -Zxz --root-owner-group --build "$root" "$stem.deb" >/dev/null
@@ -272,6 +288,7 @@ rpm_version=${version//-/.}
 rpm_files="/usr/bin/skuycode
 /usr/share/opencode-rune/opencode-cli
 /usr/share/opencode-rune/opencode-cli.version
+/usr/share/opencode-rune/Bundled
 /usr/share/applications/skuycode.desktop"
 for size in "${icon_sizes[@]}"; do
   rpm_files+=$'\n'"/usr/share/icons/hicolor/${size}x${size}/apps/skuycode.png"
@@ -291,12 +308,13 @@ BuildArch: $rpm_arch
 AutoReqProv: no
 Requires: glibc, fontconfig, libxkbcommon, libwayland-client, libX11, dbus-libs
 Recommends: xdg-utils
-Suggests: cloudflare-warp, tor, wireguard-tools, polkit
+Suggests: cloudflare-warp, polkit
 
 %description
-SKUYCODE is an independent MIT-licensed desktop client for OpenCode with an
-Egress router (Cloudflare WARP, proxy, Tor, WireGuard), free usage reset and
-/jailbreak prompts written to AGENTS.md for the active model.
+SKUYCODE is an independent MIT-licensed desktop client for OpenCode with
+SkuyRouter (Cloudflare WARP and Proxy Pool routing with combined free-usage
+recovery), usage reset and /jailbreak prompts written to AGENTS.md for the
+active model.
 
 %install
 mkdir -p "%{buildroot}"
@@ -321,6 +339,7 @@ cp "$rpm_file" "$stem.rpm"
 [[ $(rpm -qp --qf '%{PAYLOADCOMPRESSOR}' "$stem.rpm" 2>/dev/null) == "zstd" ]] || die "rpm payload is not zstd"
 rpm -qp --list "$stem.rpm" 2>/dev/null | grep -Fxq "/usr/bin/skuycode" || die "rpm is missing /usr/bin/skuycode"
 rpm -qp --list "$stem.rpm" 2>/dev/null | grep -Fxq "/usr/share/opencode-rune/opencode-cli" || die "rpm is missing the bundled opencode-cli"
+rpm -qp --list "$stem.rpm" 2>/dev/null | grep -Eq '/usr/share/opencode-rune/Bundled/skills/[^/]+/SKILL\.md$' || die "rpm is missing the bundled skills"
 rpm -qp --list "$stem.rpm" 2>/dev/null | grep -Fxq "/usr/share/applications/skuycode.desktop" || die "rpm is missing the desktop entry"
 echo "package-skuycode-linux: rpm ok ($rpm_arch)" >&2
 

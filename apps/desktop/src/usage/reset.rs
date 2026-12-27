@@ -1,8 +1,8 @@
 //! Reset usage: closes SKUYCODE, opens a small console supervisor that runs this executable's
-//! `--usage-reset-worker` mode (which rotates the Cloudflare WARP address using the Egress
-//! router's shared helpers, verifies with the bundled CLI that free usage works again, clears
-//! only the saved free-tier sign-in after verified success, and relaunches SKUYCODE), then sends
-//! `continue` in the session that was open.
+//! `--usage-reset-worker` mode (which runs SkuyRouter's combined Cloudflare WARP + Proxy Pool
+//! recovery, verifies with the bundled CLI that free usage works again, clears only the saved
+//! free-tier sign-in after verified success, and relaunches SKUYCODE), then sends `continue`
+//! in the session that was open.
 //!
 //! Markers live next to the app database (`crate::dirs::data()`):
 //! - `usage-reset-pending.json`: `{ "startedAt": ms, "session": id | null }` written on press.
@@ -134,14 +134,10 @@ pub struct UsageReset {
     auto_checked_at: i64,
     /// End of the shared IP-rotation cooldown (epoch ms), or 0 when rotation is allowed.
     cooldown_until: i64,
-    cooldown_reason: String,
+    /// Whether the cached cooldown pauses recovery: `false` while a Proxy Pool is configured,
+    /// because verified Proxy Pool exits do not register with Cloudflare and still recover.
+    cooldown_blocks: bool,
     cooldown_checked_at: i64,
-}
-
-/// `(until_ms, reason)` of an active IP-rotation cooldown, refreshed by `poll`.
-pub(crate) fn cooldown(s: &App) -> (i64, String) {
-    let slot = s.kernel.slots.get(&USAGE_RESET);
-    (slot.cooldown_until, slot.cooldown_reason.clone())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -168,7 +164,8 @@ fn cooldown_time_label(_ms: i64) -> String {
 #[cfg(not(target_arch = "wasm32"))]
 fn refresh_cooldown(slot: &mut UsageReset) -> bool {
     let now_ms = crate::rotation_guard::now_ms();
-    let before = slot.cooldown_until;
+    let before_until = slot.cooldown_until;
+    let before_blocks = slot.cooldown_blocks;
     let expired = slot.cooldown_until > 0 && now_ms >= slot.cooldown_until;
     if !expired
         && slot.cooldown_checked_at > 0
@@ -180,14 +177,15 @@ fn refresh_cooldown(slot: &mut UsageReset) -> bool {
     match crate::rotation_guard::active(now_ms) {
         Some(cd) => {
             slot.cooldown_until = cd.until;
-            slot.cooldown_reason = cd.reason;
+            slot.cooldown_blocks =
+                !crate::skuycode::router::proxy_pool_configured(&crate::skuycode::router::load_prefs());
         }
         None => {
             slot.cooldown_until = 0;
-            slot.cooldown_reason.clear();
+            slot.cooldown_blocks = false;
         }
     }
-    slot.cooldown_until != before
+    slot.cooldown_until != before_until || slot.cooldown_blocks != before_blocks
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -206,7 +204,8 @@ static RESET_GLOW: &[ShadowBeat] = &[
 /// The glowing Reset usage control shown beside Connect while the free-limit panel replaces
 /// the composer. With Reduce Motion the accent glow stays still.
 pub(crate) fn button(s: &App, p: &Pal) -> El {
-    let until = s.kernel.slots.get(&USAGE_RESET).cooldown_until;
+    let slot = s.kernel.slots.get(&USAGE_RESET);
+    let until = if slot.cooldown_blocks { slot.cooldown_until } else { 0 };
     if until > 0 {
         let label = format!("Reset usage · wait until {}", cooldown_time_label(until));
         return row()
@@ -249,7 +248,7 @@ pub(crate) fn button(s: &App, p: &Pal) -> El {
 }
 
 /// Reset usage press: write the pending marker, open the reset console, then quit so the worker
-/// can stop the engine, rotate the address and verify free usage before relaunching.
+/// can stop the engine, recover a working WARP/Proxy Pool exit, verify free usage and relaunch.
 pub(crate) fn start(s: &mut App, tx: &mut Tx) {
     if let Err(message) = start_inner(s, tx) {
         crate::status_toast::fail(s, "Reset usage", message);
@@ -259,9 +258,12 @@ pub(crate) fn start(s: &mut App, tx: &mut Tx) {
 fn start_inner(s: &mut App, tx: &mut Tx) -> Result<(), String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let now = crate::rotation_guard::now_ms();
-        if let Some(cd) = crate::rotation_guard::active(now) {
-            return Err(crate::rotation_guard::wait_message(&cd, now));
+        let prefs = crate::skuycode::router::load_prefs();
+        if !crate::skuycode::router::proxy_pool_configured(&prefs) {
+            let now = crate::rotation_guard::now_ms();
+            if let Some(cd) = crate::rotation_guard::active(now) {
+                return Err(crate::rotation_guard::wait_message(&cd, now));
+            }
         }
     }
     let data = crate::dirs::data();
@@ -464,7 +466,7 @@ fn poll_markers(s: &mut App, tx: &mut Tx, data: &Path) -> bool {
             }
         } else {
             let detail = if message.is_empty() {
-                "Free usage could not be restored. Open the Egress router dialog for details, or check the reset console window.".to_owned()
+                "Free usage could not be restored. Open SkuyRouter for details, or check the reset console window.".to_owned()
             } else {
                 message
             };
@@ -551,17 +553,18 @@ fn poll_markers(s: &mut App, tx: &mut Tx, data: &Path) -> bool {
     false
 }
 
-/// Whether the configured Egress backend can be rotated automatically from the free-limit panel.
-/// WARP with the in-app auto-rotate enabled is handled inside the Egress router instead; an
-/// organization-managed WARP registration is refused by the worker, so never restart for it.
+/// Whether the configured SkuyRouter backend/capabilities can run automatic recovery from the
+/// free-limit panel. In-app SkuyRouter automatic recovery (routing on and Auto-recover on) owns
+/// the combined WARP + Proxy Pool rotation without closing the app; otherwise the reset worker
+/// runs the same combined recovery. WARP managed by an organization is refused, so only allow it
+/// when a Proxy Pool exit can still recover instead.
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 fn auto_backend_ok() -> bool {
     let prefs = crate::skuycode::router::load_prefs();
-    match prefs.backend {
-        crate::skuycode::router::Backend::Warp => !(prefs.enabled && prefs.auto) && warp_auto_allowed(),
-        crate::skuycode::router::Backend::Tor => prefs.enabled,
-        crate::skuycode::router::Backend::Proxy | crate::skuycode::router::Backend::WireGuard => false,
+    if prefs.enabled && prefs.auto {
+        return false;
     }
+    crate::skuycode::router::proxy_pool_configured(&prefs) || warp_auto_allowed()
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "linux")))]
@@ -601,8 +604,11 @@ fn auto_poll(s: &mut App, tx: &mut Tx, data: &Path) -> bool {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
+        let prefs = crate::skuycode::router::load_prefs();
         let now_ms = crate::rotation_guard::now_ms();
-        if let Some(cd) = crate::rotation_guard::active(now_ms) {
+        if let Some(cd) = crate::rotation_guard::active(now_ms)
+            && !crate::skuycode::router::proxy_pool_configured(&prefs)
+        {
             let wait = (cd.until - now_ms).clamp(250, 30_000) as u64;
             tx.wake_after(Duration::from_millis(wait));
             return false;

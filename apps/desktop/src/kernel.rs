@@ -265,7 +265,9 @@ pub fn build() -> Kernel<App> {
     #[cfg(not(target_arch = "wasm32"))]
     b.with_feature(&crate::usage::reset::UsageResetFeature);
     #[cfg(not(target_arch = "wasm32"))]
-    b.with_feature(&crate::skuycode::router::EgressFeature);
+    b.with_feature(&crate::skuycode::api_keys::ApiKeysFeature);
+    #[cfg(not(target_arch = "wasm32"))]
+    b.with_feature(&crate::skuycode::router::RouterFeature);
     #[cfg(not(target_arch = "wasm32"))]
     b.with_feature(&crate::skuycode::updater::UpdaterFeature);
     b.with_feature(&crate::background_notice::BackgroundNoticeFeature);
