@@ -591,7 +591,7 @@ mod imp {
             if TERMINAL_RECORDED.load(Ordering::Acquire) || !PREV_LOADED.load(Ordering::Acquire) {
                 return;
             }
-            let ok = TENTATIVE_WRITES.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+            let ok = TENTATIVE_WRITES.try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
                 (n < MAX_TENTATIVE_PANICS).then_some(n + 1)
             });
             if ok.is_err() {

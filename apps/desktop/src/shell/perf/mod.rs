@@ -457,7 +457,7 @@ impl WindowPerf {
         self.timeline_veto.clear_frozen();
     }
 
-    pub(super) fn freeze_maintenance_if_live(&mut self, shared: &process::SharedFeed) {
+    fn freeze_maintenance_if_live(&mut self, shared: &process::SharedFeed) {
         if matches!(self.captured_maintenance, CapturedMaintenance::Live) {
             let limit = self.frozen_at.get();
             let origin = self.monitor_epoch.get().or_else(|| {

@@ -9,7 +9,7 @@ use std::cell::Cell;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use opencode_kernel::Slot;
-use rune::{El, RetainedRegion, Transition, col, el};
+use rune::{El, RetainedRegion, Transition, col};
 
 /// Per-window isolated [`RetainedRegion`] handle for the session composer body.
 #[derive(Default)]

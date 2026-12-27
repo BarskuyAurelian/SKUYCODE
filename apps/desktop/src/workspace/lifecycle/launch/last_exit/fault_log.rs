@@ -108,7 +108,7 @@ fn sanitize_location_file(raw: &str) -> &str {
 }
 
 pub(super) fn write_panic(info: &std::panic::PanicHookInfo<'_>) {
-    let ok = PANIC_LOGS.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+    let ok = PANIC_LOGS.try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
         (n < MAX_PANIC_LOGS).then_some(n + 1)
     });
     if ok.is_err() {

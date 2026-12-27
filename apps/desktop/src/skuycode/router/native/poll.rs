@@ -19,11 +19,6 @@ fn status_failure_reason(outcome: &Outcome) -> String {
                 "The Cloudflare WARP route is not ready: {detail} Press Repair WARP or Reconnect to try again."
             );
         }
-    } else if report.backend == "proxy" && !report.detail.trim().is_empty() {
-        return format!(
-            "The Proxy route is not ready: {}. Press Rotate exit or Reconnect to try again.",
-            report.detail.trim().trim_end_matches('.')
-        );
     }
     outcome.summary.clone()
 }
@@ -34,7 +29,6 @@ pub(super) fn poll(s: &mut App, _now: f64, tx: &mut Tx) -> bool {
         let prefs = load_prefs();
         let now = now_ms(s);
         let state = s.kernel.slots.get_mut(&STATE);
-        state.manual_edit = init_manual_edit(&prefs);
         state.tab = Some(prefs.backend);
         state.mode = if let Some(reason) = prefs.needs_attention.clone() {
             RouterMode::NeedsAttention { reason }
@@ -47,7 +41,6 @@ pub(super) fn poll(s: &mut App, _now: f64, tx: &mut Tx) -> bool {
         state.prefs = prefs;
         state.loaded = true;
         state.last_watch_ms = now - WATCH_MS;
-        state.last_pool_refresh_ms = now - AUTO_POOL_REFRESH_GAP_MS;
         state.proxy_alive = None;
         state.cooldown = None;
         state.last_cooldown_check_ms = 0;
@@ -70,13 +63,6 @@ pub(super) fn poll(s: &mut App, _now: f64, tx: &mut Tx) -> bool {
                 push_line(s.kernel.slots.get_mut(&STATE), line);
                 changed = true;
             }
-            Ok(Msg::Pool(report)) => {
-                let state = s.kernel.slots.get_mut(&STATE);
-                let report = *report;
-                state.pool = Some(report.clone());
-                state.fresh_pool = Some(report);
-                changed = true;
-            }
             Ok(Msg::Done(outcome)) => {
                 let job = {
                     let state = s.kernel.slots.get(&STATE);
@@ -86,51 +72,26 @@ pub(super) fn poll(s: &mut App, _now: f64, tx: &mut Tx) -> bool {
                     }
                 };
                 let was_rotate = matches!(job, Job::Rotate { .. });
-                let auto_rotate = matches!(job, Job::Rotate { auto: true });
+                let auto_rotate = matches!(job, Job::Rotate { auto: true, .. });
+                let manual_rotate = matches!(job, Job::Rotate { manual: true, .. });
                 let deactivate = is_deactivate(&job);
-                let auto_hold = crate::free_limit::hold_reset(s).is_some();
+                let hold_before = crate::free_limit::hold_reset(s);
+                let auto_hold = hold_before.is_some();
                 let held_session = crate::free_limit::hold_session(s);
                 let mut save = false;
-                let (auto_continue, restart) = {
+                let mut deactivate_restore: Option<u8> = None;
+                let (auto_continue, restart, fail_mark) = {
                     let state = s.kernel.slots.get_mut(&STATE);
                     state.phase = Phase::Idle;
                     state.watch_rx = None;
-                    let backend_report = outcome.report.as_ref().map(|r| r.backend.clone());
                     if outcome.ok && outcome.enable_routing {
                         state.prefs.enabled = true;
-                        if backend_report.as_deref() == Some("proxy") {
-                            state.prefs.backend = Backend::Proxy;
-                            state.tab = Some(Backend::Proxy);
-                        } else if backend_report.as_deref() == Some("warp") {
-                            state.prefs.backend = Backend::Warp;
-                            state.tab = Some(Backend::Warp);
-                        }
+                        state.prefs.backend = Backend::Warp;
+                        state.tab = Some(Backend::Warp);
                         state.prefs.needs_attention = None;
                     }
                     if outcome.trusted_changed != 0 {
                         state.prefs.trusted_restore |= outcome.trusted_changed;
-                    }
-                    // Apply Proxy Pool results only when this job published a fresh report. A
-                    // WARP-only recovery keeps displaying the previous pool without re-applying it.
-                    if let Some(pool) = state.fresh_pool.take() {
-                        if let Some(manual) = &pool.manual {
-                            state.prefs.pool_manual = manual.clone();
-                            state.manual_edit = TextEdit::new(manual.join("\n").as_str());
-                            save = true;
-                        }
-                        if pool.auto_mode && !pool.working.is_empty() {
-                            state.prefs.pool_cache = pool.working.iter().take(15).map(|w| w.bare.clone()).collect();
-                            save = true;
-                        }
-                        if outcome.ok && outcome.enable_routing {
-                            if let Some(selected) = &pool.selected {
-                                state.prefs.proxy = selected.clone();
-                                state.prefs.backend = Backend::Proxy;
-                                state.prefs.enabled = true;
-                                state.prefs.needs_attention = None;
-                                state.tab = Some(Backend::Proxy);
-                            }
-                        }
                     }
                     save = save
                         || (outcome.ok && outcome.enable_routing)
@@ -157,6 +118,34 @@ pub(super) fn poll(s: &mut App, _now: f64, tx: &mut Tx) -> bool {
                             state.auto_failures = state.auto_failures.saturating_add(1);
                         }
                     }
+                    // Persistent per-hold budget: automatic attempts stay Recovering (with
+                    // backoff) until the budget is spent; only then, or when Auto-recover is off,
+                    // does the first pass mark the panel Exhausted. A manual Retry reports its
+                    // failure immediately.
+                    let fail_mark = if was_rotate {
+                        let now = *s.now_ms;
+                        if outcome.ok {
+                            state.auto_budget = auto_budget::complete_ok(now);
+                            None
+                        } else if manual_rotate {
+                            Some(outcome.summary.clone())
+                        } else if auto_rotate {
+                            let budget = auto_budget::complete_fail(hold_before, now, &outcome.summary);
+                            let exhausted = budget.failures >= auto_budget::AUTO_MAX_FAILURES
+                                || !state.prefs.auto;
+                            let detail = if budget.last_error.is_empty() {
+                                outcome.summary.clone()
+                            } else {
+                                budget.last_error.clone()
+                            };
+                            state.auto_budget = budget;
+                            exhausted.then_some(detail)
+                        } else {
+                            Some(outcome.summary.clone())
+                        }
+                    } else {
+                        None
+                    };
                     push_line(state, outcome.summary.clone());
                     let now = *s.now_ms;
                     let verified_backend = state.prefs.backend;
@@ -186,11 +175,22 @@ pub(super) fn poll(s: &mut App, _now: f64, tx: &mut Tx) -> bool {
                                 step_mode(state, ModeEvent::Off);
                             }
                         }
-                        Job::Enable | Job::PoolVerify { .. } | Job::PoolFetch | Job::Install | Job::Repair => {
+                        Job::Enable | Job::Install | Job::Repair => {
                             if outcome.ok && enabled_now {
                                 save |= set_attention(state, None);
                                 step_mode(state, ModeEvent::Verified { backend: verified_backend, at: now });
                             } else if outcome.ok {
+                                step_mode(state, ModeEvent::Off);
+                            } else if matches!(&job, Job::Enable | Job::Install) && enabled_now {
+                                // The route could not be verified for free usage: turn routing off
+                                // so the engine goes direct instead of staying on a limited or
+                                // shared exit. Deactivate also restores WARP trusted-network toggles.
+                                save = true;
+                                state.prefs.enabled = false;
+                                state.prefs.needs_attention = None;
+                                state.proxy_alive = None;
+                                deactivate_restore = Some(state.prefs.trusted_restore);
+                                state.prefs.trusted_restore = 0;
                                 step_mode(state, ModeEvent::Off);
                             } else if enabled_now && alive_now {
                                 // A failed pool refresh/verify leaves the already verified active
@@ -208,14 +208,18 @@ pub(super) fn poll(s: &mut App, _now: f64, tx: &mut Tx) -> bool {
                             if outcome.ok && enabled_now {
                                 save |= set_attention(state, None);
                                 step_mode(state, ModeEvent::Verified { backend: verified_backend, at: now });
-                            } else if enabled_now && alive_now {
-                                save |= set_attention(state, None);
-                                step_mode(state, ModeEvent::Verified { backend: verified_backend, at: now });
-                            } else if !outcome.ok {
-                                if enabled_now {
-                                    save |= set_attention(state, Some(outcome.summary.clone()));
-                                }
-                                step_mode(state, ModeEvent::Failed { reason: outcome.summary.clone() });
+                            } else if !outcome.ok && enabled_now {
+                                // The current exit was rate-limited or unverified and no fresh WARP
+                                // exit won: turn routing off so the engine goes direct instead of
+                                // staying on a limited/shared exit. Automatic recovery retries from
+                                // routing off and turns it on again only after a verified exit.
+                                save = true;
+                                state.prefs.enabled = false;
+                                state.prefs.needs_attention = None;
+                                state.proxy_alive = None;
+                                deactivate_restore = Some(state.prefs.trusted_restore);
+                                state.prefs.trusted_restore = 0;
+                                step_mode(state, ModeEvent::Off);
                             } else {
                                 step_mode(state, ModeEvent::Off);
                             }
@@ -227,26 +231,28 @@ pub(super) fn poll(s: &mut App, _now: f64, tx: &mut Tx) -> bool {
                         (false, None)
                     };
                     let restart = outcome.restart_engine && (deactivate || state.prefs.enabled);
-                    (auto_continue, restart)
+                    (auto_continue, restart, fail_mark)
                 };
                 if save {
                     save_prefs(&s.kernel.slots.get(&STATE).prefs);
                 }
                 changed = true;
                 if outcome.ok {
-                    crate::status_toast::succeed(s, "SkuyRouter", &outcome.summary);
+                    toast_ok(s, "SkuyRouter", &outcome.summary);
                     if was_rotate {
                         clear_free_limit(s);
                     }
                 } else {
-                    if was_rotate {
-                        crate::free_limit::recovery_failed(s, &outcome.summary);
+                    if let Some(detail) = &fail_mark {
+                        crate::free_limit::recovery_failed(s, detail);
                     }
-                    crate::status_toast::fail(s, "SkuyRouter", &outcome.summary);
+                    if manual_rotate || !was_rotate || fail_mark.is_some() {
+                        toast_fail(s, "SkuyRouter", &outcome.summary);
+                    }
                 }
                 if restart {
                     if restart_engine(s) {
-                        crate::status_toast::say(
+                        toast_say(
                             s,
                             "SkuyRouter",
                             if deactivate {
@@ -256,15 +262,14 @@ pub(super) fn poll(s: &mut App, _now: f64, tx: &mut Tx) -> bool {
                             },
                         );
                     } else {
-                        crate::status_toast::say(
-                            s,
-                            "SkuyRouter",
-                            "Restart SKUYCODE to apply the new route to the local engine.",
-                        );
+                        toast_say(s, "SkuyRouter", "Restart SKUYCODE to apply the new route to the local engine.");
                     }
                 }
                 if let (true, Some(session)) = auto_continue {
                     crate::usage::reset::arm_continue(s, &session, 5000);
+                }
+                if let Some(restore) = deactivate_restore {
+                    spawn_job(s, Job::Deactivate { restore_trusted: restore });
                 }
                 break;
             }
@@ -273,7 +278,6 @@ pub(super) fn poll(s: &mut App, _now: f64, tx: &mut Tx) -> bool {
                 let state = s.kernel.slots.get_mut(&STATE);
                 state.phase = Phase::Idle;
                 state.watch_rx = None;
-                state.fresh_pool = None;
                 push_line(state, "The SkuyRouter worker stopped unexpectedly.".into());
                 step_mode(state, ModeEvent::Failed {
                     reason: "The SkuyRouter worker stopped unexpectedly. Press Reconnect to try again.".into(),
@@ -295,9 +299,8 @@ pub(super) fn poll(s: &mut App, _now: f64, tx: &mut Tx) -> bool {
         tx.wake_after(Duration::from_millis(wait));
     }
     // Background route watchdog: every 8 s while routing is on, a worker thread verifies the
-    // enabled route still passes a real trace. A dead route moves SkuyRouter to Needs attention
-    // (the engine env fails closed through the dead loopback sentinel) and Auto Proxy Pool
-    // refreshes itself when applicable.
+    // enabled Cloudflare WARP route still passes a real trace. A dead route moves SkuyRouter to
+    // Needs attention (the engine env fails closed through the dead loopback sentinel).
     if let Some(alive) = {
         let state = s.kernel.slots.get(&STATE);
         state.watch_rx.as_ref().and_then(|rx| rx.try_recv().ok())
@@ -368,34 +371,25 @@ pub(super) fn poll(s: &mut App, _now: f64, tx: &mut Tx) -> bool {
             tx.wake_after(Duration::from_millis(remaining as u64));
         }
     }
-    // Auto Proxy Pool refresh when an enabled Auto-pool Proxy route is dead or the verified pool
-    // dropped below the minimum; Manual mode is never overwritten by public lists.
-    let pool_refresh_due = {
-        let state = s.kernel.slots.get(&STATE);
-        let working = state.pool.as_ref().map(|p| p.working.len());
-        let low = working.is_some_and(|n| n < crate::skuycode::router::worker::POOL_MIN);
-        state.loaded
-            && state.prefs.enabled
-            && state.prefs.backend == Backend::Proxy
-            && state.prefs.pool_auto
-            && matches!(state.phase, Phase::Idle)
-            && (state.proxy_alive == Some(false) || low)
-            && now_ms(s).saturating_sub(state.last_pool_refresh_ms) >= AUTO_POOL_REFRESH_GAP_MS
-    };
-    if pool_refresh_due {
-        let refreshed_at = now_ms(s);
-        s.kernel.slots.get_mut(&STATE).last_pool_refresh_ms = refreshed_at;
-        if spawn_job(s, Job::PoolFetch) {
-            changed = true;
-        }
-    }
-    // Automatic free-usage recovery: unexpired hold, routing and auto-recovery on (WARP or
-    // Proxy through the combined exit pool).
+    // Single automatic free-usage recovery orchestrator: unexpired hold + Auto-recover on
+    // (routing may be Off; a verified winner turns routing on automatically). Attempts are
+    // budgeted per hold in `router-auto.json`; while budget and backoff remain the guard stays
+    // Recovering, and only an exhausted budget stops the panel in Exhausted.
     let hold = crate::free_limit::hold_reset(s);
     let wants_recovery = crate::free_limit::wants_recovery(s);
     let now = now_ms(s);
+    let mut exhausted_detail: Option<String> = None;
     {
         let state = s.kernel.slots.get_mut(&STATE);
+        let key = auto_budget::hold_key(hold);
+        if state.auto_budget.hold != key {
+            state.auto_budget = if hold.is_some() {
+                auto_budget::for_hold(hold)
+            } else {
+                auto_budget::AutoBudget::default()
+            };
+            changed = true;
+        }
         if hold.is_some() && state.last_hold != hold && state.counted_hold != hold {
             state.counted_hold = hold;
             if state.last_ok && now.saturating_sub(state.last_auto_ms) < AUTO_STABLE_MS {
@@ -408,12 +402,25 @@ pub(super) fn poll(s: &mut App, _now: f64, tx: &mut Tx) -> bool {
         {
             state.auto_failures = 0;
         }
+        if hold.is_some()
+            && wants_recovery
+            && state.prefs.auto
+            && state.auto_budget.failures >= auto_budget::AUTO_MAX_FAILURES
+            && matches!(state.phase, Phase::Idle)
+        {
+            exhausted_detail = Some(if state.auto_budget.last_error.is_empty() {
+                "Automatic recovery used its attempt budget for this free-usage hold.".to_owned()
+            } else {
+                state.auto_budget.last_error.clone()
+            });
+        }
+    }
+    if let Some(detail) = exhausted_detail
+        && crate::free_limit::recovery_failed(s, &detail)
+    {
+        changed = true;
     }
     let cooldown_active = s.kernel.slots.get(&STATE).cooldown.is_some();
-    let proxy_configured = {
-        let state = s.kernel.slots.get(&STATE);
-        proxy_pool_configured(&state.prefs)
-    };
     let due = {
         let state = s.kernel.slots.get(&STATE);
         let elapsed = now.saturating_sub(state.last_auto_ms);
@@ -430,16 +437,48 @@ pub(super) fn poll(s: &mut App, _now: f64, tx: &mut Tx) -> bool {
         } else {
             auto_retry_ms(state.auto_failures)
         };
+        let budget = &state.auto_budget;
+        let budget_ok = budget.failures < auto_budget::AUTO_MAX_FAILURES
+            && (budget.failures == 0
+                || now.saturating_sub(budget.last_attempt_at) >= auto_retry_ms(budget.failures));
         state.loaded
-            && state.prefs.enabled
             && state.prefs.auto
             && matches!(state.phase, Phase::Idle)
             && wants_recovery
-            && (!cooldown_active || proxy_configured)
+            && !cooldown_active
             && elapsed >= gap
+            && budget_ok
     };
-    if due && spawn_job(s, Job::Rotate { auto: true }) {
+    if due && spawn_job(s, Job::Rotate { auto: true, manual: false }) {
+        let budget = auto_budget::begin_attempt(hold, now);
+        s.kernel.slots.get_mut(&STATE).auto_budget = budget;
         changed = true;
+    }
+    // Keep polling while automatic recovery waits out its backoff so the retry is not left
+    // waiting for unrelated input.
+    let wake_ms = {
+        let state = s.kernel.slots.get(&STATE);
+        if state.loaded && state.prefs.auto && wants_recovery && matches!(state.phase, Phase::Idle) {
+            let budget = &state.auto_budget;
+            let until_budget = if budget.failures > 0 {
+                budget
+                    .last_attempt_at
+                    .saturating_add(auto_retry_ms(budget.failures))
+                    .saturating_sub(now)
+            } else {
+                0
+            };
+            Some(if until_budget > 0 {
+                until_budget.clamp(250, 30_000)
+            } else {
+                1_000
+            })
+        } else {
+            None
+        }
+    };
+    if let Some(wait) = wake_ms {
+        tx.wake_after(Duration::from_millis(wait as u64));
     }
     changed
 }

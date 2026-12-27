@@ -1,11 +1,11 @@
 //! Shared WARP registration cooldown.
 //!
 //! Cloudflare rate-limits `warp-cli registration new` after a handful of resets. When a new
-//! WARP registration is refused, WARP registration paths (in-app WARP Rotate, combined automatic
-//! recovery, Reset usage and the Windows/Linux reset worker) stop asking Cloudflare for a new
-//! registration until the same deadline. Proxy Pool exits do not register with Cloudflare, so
-//! Proxy recovery keeps running during the cooldown. The deadline is persisted under the SKUYCODE
-//! data folder so it survives the reset worker closing and reopening the app.
+//! WARP registration is refused, every WARP registration path (in-app WARP Rotate, automatic
+//! recovery, Reset usage and the Windows/Linux reset worker) stops asking Cloudflare for a new
+//! registration until the same deadline. Proxy support is disabled, so all recovery uses WARP.
+//! The deadline is persisted under the SKUYCODE data folder so it survives the reset worker
+//! closing and reopening the app.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;

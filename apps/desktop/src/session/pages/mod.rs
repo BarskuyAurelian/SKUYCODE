@@ -129,9 +129,7 @@ impl State {
         self.revert_replace.retain(|id, _| keep(id));
     }
 
-    /// `App::rest`: keeps only pages, histories, gaps, and bridges for sessions `keep` names.
-    pub fn rest(&mut self, keep: &dyn Fn(&str) -> bool) { self.rest_inner(keep, false); }
-
+    /// Keeps only pages, histories, gaps, and bridges for sessions `keep` names.
     pub(super) fn rest_inner(&mut self, keep: &dyn Fn(&str) -> bool, sync_drop: bool) {
         self.sync.retain(keep);
         let server = self.server().to_owned();
@@ -394,8 +392,8 @@ pub struct FetchOpts {
 use ready::{DeliveredOutcome, OwnedMessages, OwnedPage, from_fixture_result};
 use shared::SharedQueue;
 type Shared = Arc<SharedQueue>;
-pub(super) type DeliveredPage = ((u64, DeliveredOutcome), Option<shared::PageFlight>);
-pub(super) type WorkerIo = (Fetch, Sender<DeliveredPage>, Waker, Arc<rune::ImageCache>);
+type DeliveredPage = ((u64, DeliveredOutcome), Option<shared::PageFlight>);
+type WorkerIo = (Fetch, Sender<DeliveredPage>, Waker, Arc<rune::ImageCache>);
 pub type Fetch = Arc<dyn Fn(&str, FetchOpts) -> Result<WireMessagePage, opencode_kit::wire_error::WireError> + Send + Sync>;
 pub type PageOutcome = Result<Arc<Page>, (Key, bridge::ReadOf, bool, opencode_kit::wire_error::WireError)>;
 pub type PageResult = (u64, PageOutcome);
@@ -484,7 +482,7 @@ impl Pages {
     }
 
     #[inline]
-    pub(super) fn try_recv_delivered(&self) -> Option<DeliveredPage> {
+    fn try_recv_delivered(&self) -> Option<DeliveredPage> {
         self.peeked
             .borrow_mut()
             .take()
@@ -493,13 +491,13 @@ impl Pages {
     }
     /// Memory is ready before the worker wakes the app, so a click racing that wake can paint.
     pub fn peek(&self, id: &str) -> Option<Arc<Page>> { self.with_queue_mut(None, |q| ready::peek(&mut q.ready, id)) }
-    pub(super) fn take_delivery(&self, slot_id: u64) -> Option<ready::PendingDelivery> { self.with_queue_mut(None, |q| ready::take_delivery(&mut q.ready, slot_id)) }
+    fn take_delivery(&self, slot_id: u64) -> Option<ready::PendingDelivery> { self.with_queue_mut(None, |q| ready::take_delivery(&mut q.ready, slot_id)) }
     pub(super) fn settle_unadopted_delivery(&self, slot_id: u64) {
         let mut evicted = Vec::new();
         self.with_queue_mut((), |q| ready::settle_unadopted_delivery(&mut q.ready, &q.protected_tabs, slot_id, ENTRIES, MEMORY_BYTES, &mut evicted));
         if !evicted.is_empty() { opencode_ui::drop_off_ui(evicted); }
     }
-    pub(super) fn cache_delivered(&self, entry: Box<OwnedPage>, loaded_at: Instant) {
+    fn cache_delivered(&self, entry: Box<OwnedPage>, loaded_at: Instant) {
         let mut evicted = Vec::new();
         self.with_queue_mut((), |q| ready::cache_delivered(&mut q.ready, &q.protected_tabs, q.epoch, entry, loaded_at, ENTRIES, MEMORY_BYTES, &mut evicted));
         if !evicted.is_empty() { opencode_ui::drop_off_ui(evicted); }
@@ -620,14 +618,14 @@ fn is_timed_history(h: Option<&History>) -> bool {
 impl crate::App {
     pub(crate) fn show_page(&mut self, page: &Page, tx: &mut rune::Tx) { self.show_page_with(page, None, false, tx); }
 
-    pub(super) fn show_page_with(&mut self, page: &Page, owned: Option<OwnedMessages>, from_cache: bool, tx: &mut rune::Tx) {
+    fn show_page_with(&mut self, page: &Page, owned: Option<OwnedMessages>, from_cache: bool, tx: &mut rune::Tx) {
         self.tail_page(&page.key.id);
         let shown = Instant::now();
         self.merge_page(page, owned, from_cache, tx);
         crate::telemetry::page(&page.key.id, page.history, &page.read, (shown, Instant::now()));
     }
 
-    pub(super) fn merge_joined(&mut self, page: &Page, mut owned: Option<OwnedMessages>, from_cache: bool, tx: &mut rune::Tx) {
+    fn merge_joined(&mut self, page: &Page, mut owned: Option<OwnedMessages>, from_cache: bool, tx: &mut rune::Tx) {
         let id = &page.key.id;
         let cur_epoch = self.pages.pool.as_ref().map_or(0, Pages::epoch);
         let stale_cache = !page.explicit_open

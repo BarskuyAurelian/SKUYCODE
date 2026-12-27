@@ -13,8 +13,6 @@ pub mod text_rendering;
 
 #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
 pub use renderer::effective_launch_renderer;
-#[cfg(all(not(target_arch = "wasm32"), not(target_os = "macos")))]
-pub use renderer::explicit_renderer_arg;
 #[cfg(not(target_arch = "wasm32"))]
 pub use renderer::confirm_renderer_frame;
 pub use renderer::{

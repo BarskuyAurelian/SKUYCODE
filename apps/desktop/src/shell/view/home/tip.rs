@@ -126,14 +126,6 @@ pub(super) fn tip(s: &App, p: &Pal) -> Vec<El> {
     render(s, p, true, None)
 }
 
-/// The same hint at the new-session page's foot, without the fade (`new-session/view.tsx`'s
-/// `NewSessionTips`): Desktop shows it there as on Home, connecting in-place on the draft without
-/// abandoning it or spawning a second tab.
-pub(crate) fn new_session(s: &App, p: &Pal) -> Option<El> {
-    let dir = Some(s.draft_dir()).filter(|d| !d.is_empty());
-    render(s, p, false, dir).pop()
-}
-
 /// Nothing connected, and not dismissed in the last 30 days.
 fn visible(s: &App, dir: Option<&str>) -> bool {
     let dismissed = s.kernel.slots.get(&PROVIDER_TIP).read();

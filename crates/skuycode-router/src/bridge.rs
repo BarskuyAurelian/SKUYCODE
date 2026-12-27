@@ -14,8 +14,10 @@ use std::thread;
 use std::time::Duration;
 
 const MAX_HEAD: usize = 64 * 1024;
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
+/// Upstream TCP connect timeout for one relayed request.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
+/// Client read/write and SOCKS5 upstream handshake timeout for one relayed request.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const RELAY_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
 struct Upstream {
@@ -50,9 +52,6 @@ impl SocksBridge {
         let local = listener
             .local_addr()
             .map_err(|err| format!("could not read the local bridge address: {err}"))?;
-        listener
-            .set_nonblocking(true)
-            .map_err(|err| format!("could not configure the local bridge listener: {err}"))?;
         let stop = Arc::new(AtomicBool::new(false));
         let stop_thread = Arc::clone(&stop);
         let upstream = Arc::new(Upstream {
@@ -61,12 +60,17 @@ impl SocksBridge {
             username: username.filter(|u| !u.is_empty()).map(str::to_owned),
             password: password.map(str::to_owned),
         });
+        // Blocking accept so an idle bridge wakes no thread. Dropping the bridge sets `stop` and
+        // connects to the loopback port once to wake the accept loop so it exits promptly.
         thread::Builder::new()
             .name("skuycode-router-bridge".into())
             .spawn(move || {
                 while !stop_thread.load(Ordering::Relaxed) {
                     match listener.accept() {
                         Ok((stream, _)) => {
+                            if stop_thread.load(Ordering::Relaxed) {
+                                break;
+                            }
                             // On Windows an accepted socket can inherit the listener's non-blocking
                             // mode; switch the connection back to blocking I/O.
                             let _ = stream.set_nonblocking(false);
@@ -77,10 +81,8 @@ impl SocksBridge {
                                     let _ = handle_client(stream, &upstream);
                                 });
                         }
-                        Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
-                            thread::sleep(Duration::from_millis(8));
-                        }
-                        Err(_) => thread::sleep(Duration::from_millis(25)),
+                        Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+                        Err(_) => thread::sleep(Duration::from_millis(10)),
                     }
                 }
             })
@@ -107,6 +109,8 @@ impl SocksBridge {
 impl Drop for SocksBridge {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        // Wake the blocking accept loop; it sees `stop` and exits without serving the connection.
+        let _ = TcpStream::connect_timeout(&self.local, Duration::from_millis(200));
     }
 }
 

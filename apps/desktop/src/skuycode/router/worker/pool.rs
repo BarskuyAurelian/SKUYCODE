@@ -1,31 +1,30 @@
+#![allow(dead_code)]
+//! Legacy Proxy Pool implementation, kept only for compile compatibility. Proxy support is
+//! backed up and disabled in `load_prefs`; the UI, routing and recovery are Cloudflare WARP-only.
+//!
 //! Proxy Pool: manual multi-line verification and keyless Auto public-proxy discovery.
 //!
 //! Manual entries are normalized (trailing `/` dropped, missing port defaults to 80 for HTTP),
 //! deduplicated, capped at 15 and verified; credentials move to the OS keyring. Auto mode fetches
-//! the public HTTP/SOCKS5 lists, rejects private/loopback/reserved targets and credentials,
-//! verifies through a real Cloudflare trace, and keeps up to 15 working exits ranked by latency
-//! (≤120 ms accepted, <100 ms preferred). Manual mode is never overwritten by Auto refresh.
+//! public HTTP/SOCKS5 lists in parallel (see `sources`), rejects private/loopback/reserved
+//! targets and credentials, verifies every candidate through a real Cloudflare trace over the
+//! runtime path (see `verify`), ranks finalists by trace RTT, jitter and success rate, and keeps
+//! up to 15 working exits. Persistent exit health lives in `pool-health.json` (see `health`).
+//! Manual mode is never overwritten by Auto refresh.
 
 use super::*;
 use opencode_plugin_runtime::secrets;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
+
+mod health;
+mod sources;
+mod verify;
 
 const PLUGIN_ID: &str = "skuycode";
 pub(crate) const POOL_MAX: usize = 15;
 pub(crate) const POOL_MIN: usize = 3;
-pub(crate) const AUTO_MAX_LATENCY_MS: u128 = 120;
-
-/// Public HTTP and SOCKS5 proxy list sources (no API key required; verified reachable).
-const AUTO_SOURCES: &[(&str, &str, &str)] = &[
-    ("https", "http", "https://raw.githubusercontent.com/monosans/proxy-list/main/proxies/http.txt"),
-    ("http", "http", "https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/http.txt"),
-    ("http", "http", "https://cdn.jsdelivr.net/gh/proxifly/free-proxy-list@main/proxies/protocols/http/data.txt"),
-    ("http", "http", "https://api.proxyscrape.com/v4/free-proxy-list/get?request=display_proxies&protocol=http&proxy_format=ipport&format=text"),
-    ("https", "socks5", "https://raw.githubusercontent.com/monosans/proxy-list/main/proxies/socks5.txt"),
-    ("http", "socks5", "https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/socks5.txt"),
-    ("http", "socks5", "https://cdn.jsdelivr.net/gh/proxifly/free-proxy-list@main/proxies/protocols/socks5/data.txt"),
-    ("http", "socks5", "https://api.proxyscrape.com/v4/free-proxy-list/get?request=display_proxies&protocol=socks5&proxy_format=ipport&format=text"),
-];
+/// Auto candidates are three-probe trace ranks; anything slower than this ceiling is not useful
+/// for an interactive route. This is trace RTT, not TCP connect time.
+pub(crate) const AUTO_MAX_LATENCY_MS: u128 = 3_000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum PoolKind {
@@ -52,6 +51,29 @@ pub(crate) struct PoolReport {
     /// Sanitized credential-free manual list parsed from the textarea.
     pub(crate) manual: Option<Vec<String>>,
     pub(crate) detail: String,
+}
+
+/// Diagnostics line for persistent exit health (`pool-health.json`).
+pub(crate) fn diagnostics_pool_health() -> String {
+    health::diagnostics_line()
+}
+
+/// Diagnostics line for the public source fetch circuit breaker.
+pub(crate) fn diagnostics_pool_sources() -> String {
+    sources::diagnostics_line()
+}
+
+/// Marks one exit as usage-limited today (until 00:00 UTC) in persistent pool health.
+pub(crate) fn mark_limited(bare: &str) {
+    health::record(vec![(bare.to_owned(), health::Mark::Limited)]);
+}
+
+/// Marks one exit as freshly verified with the given trace RTT.
+pub(crate) fn mark_ok(bare: &str, trace_ms: u128) {
+    health::record(vec![(
+        bare.to_owned(),
+        health::Mark::Ok(u64::try_from(trace_ms).unwrap_or(u64::MAX)),
+    )]);
 }
 
 fn credential_key(bare: &str) -> String {
@@ -126,238 +148,6 @@ pub(crate) fn parse_manual_list(text: &str) -> Result<(Vec<String>, Vec<(String,
     Ok((bares, secrets_out))
 }
 
-fn ipv4_public(ip: Ipv4Addr) -> bool {
-    let o = ip.octets();
-    let cgnat = o[0] == 100 && (64..128).contains(&o[1]);
-    let benchmark = o[0] == 198 && (o[1] == 18 || o[1] == 19);
-    let reserved = o[0] >= 240 || (o[0] == 192 && o[1] == 0 && o[2] == 0) || (o[0] == 192 && o[1] == 88 && o[2] == 99);
-    !(o[0] == 0
-        || o[0] == 10
-        || o[0] == 127
-        || (o[0] == 169 && o[1] == 254)
-        || (o[0] == 172 && (16..32).contains(&o[1]))
-        || (o[0] == 192 && o[1] == 168)
-        || cgnat
-        || benchmark
-        || reserved
-        || ip.is_documentation()
-        || ip.is_broadcast()
-        || ip.is_multicast()
-        || ip.is_loopback()
-        || ip.is_link_local()
-        || ip.is_unspecified())
-}
-
-fn ipv6_public(ip: Ipv6Addr) -> bool {
-    let s = ip.segments();
-    let unique_local = (s[0] & 0xfe00) == 0xfc00;
-    let link_local = (s[0] & 0xffc0) == 0xfe80;
-    let multicast = (s[0] & 0xff00) == 0xff00;
-    let mapped = ip.to_ipv4_mapped().is_some_and(|v4| !ipv4_public(v4));
-    !(ip.is_loopback() || ip.is_unspecified() || multicast || unique_local || link_local || mapped)
-}
-
-/// Rejects loopback, private, link-local, CGNAT, documentation, multicast and reserved targets.
-/// `strict_dns` also resolves hostnames and rejects any non-public address.
-pub(crate) fn public_target(host: &str, port: u16, strict_dns: bool) -> bool {
-    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
-    if host.is_empty() || host == "localhost" || host.ends_with(".local") || host.ends_with(".internal") || host.ends_with(".lan") || host.ends_with(".home.arpa") {
-        return false;
-    }
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        return match ip {
-            IpAddr::V4(v4) => ipv4_public(v4),
-            IpAddr::V6(v6) => ipv6_public(v6),
-        };
-    }
-    // Single-label names are local hostnames, never public proxies.
-    if !host.contains('.') {
-        return false;
-    }
-    if strict_dns {
-        let Ok(addrs) = (host.as_str(), port).to_socket_addrs() else { return false };
-        let mut any = false;
-        for addr in addrs {
-            any = true;
-            let ok = match addr.ip() {
-                IpAddr::V4(v4) => ipv4_public(v4),
-                IpAddr::V6(v6) => ipv6_public(v6),
-            };
-            if !ok {
-                return false;
-            }
-        }
-        return any;
-    }
-    true
-}
-
-fn measure_connect(host: &str, port: u16, timeout: Duration) -> Result<u128, String> {
-    let addrs: Vec<SocketAddr> = (host, port)
-        .to_socket_addrs()
-        .map_err(|err| format!("DNS lookup failed: {}", brief(&err.to_string())))?
-        .collect();
-    if addrs.is_empty() {
-        return Err("DNS lookup returned no address".into());
-    }
-    let mut last = String::from("could not connect");
-    for addr in addrs {
-        let started = Instant::now();
-        match TcpStream::connect_timeout(&addr, timeout) {
-            Ok(_) => return Ok(started.elapsed().as_millis()),
-            Err(err) => last = brief(&err.to_string()),
-        }
-    }
-    Err(format!("could not connect: {last}"))
-}
-
-fn measure_proxy(spec: &ProxySpec, enforce_public: bool) -> Result<u128, String> {
-    if enforce_public && !spec.host.is_empty() && spec.host.parse::<IpAddr>().is_ok() {
-        if !public_target(&spec.host, spec.port, false) {
-            return Err("non-public target rejected".into());
-        }
-    }
-    if enforce_public && !public_target(&spec.host, spec.port, true) {
-        return Err("non-public target rejected".into());
-    }
-    let latency = measure_connect(&spec.host, spec.port, Duration::from_millis(1_500))?;
-    let deadline = Instant::now() + Duration::from_secs(4);
-    match probe_route(Route::Url(spec.url()), deadline, Duration::from_secs(3)) {
-        Ok(trace) if trace.is_complete() => Ok(latency),
-        Ok(_) => Err("proxy replied without a complete Cloudflare trace".into()),
-        Err(err) => Err(err),
-    }
-}
-
-/// Tests candidate proxies in small parallel batches, returning `(bare, result)` in input order.
-fn measure_batch(specs: &[ProxySpec], enforce_public: bool) -> Vec<(String, Result<u128, String>)> {
-    const PARALLEL: usize = 12;
-    let mut results: Vec<(String, Result<u128, String>)> = Vec::with_capacity(specs.len());
-    for chunk in specs.chunks(PARALLEL) {
-        let partial: Vec<(String, Result<u128, String>)> = std::thread::scope(|scope| {
-            let handles: Vec<_> = chunk
-                .iter()
-                .map(|spec| {
-                    scope.spawn(move || {
-                        (spec.bare_url(), measure_proxy(spec, enforce_public))
-                    })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .map(|handle| handle.join().unwrap_or_else(|_| (String::new(), Err("worker panicked".into()))))
-                .collect()
-        });
-        results.extend(partial);
-    }
-    results
-}
-
-fn sorted_working(results: Vec<(String, Result<u128, String>)>) -> Vec<PoolWorking> {
-    let mut working: Vec<PoolWorking> = results
-        .into_iter()
-        .filter_map(|(bare, result)| match result {
-            Ok(latency_ms) => Some(PoolWorking { bare, latency_ms }),
-            Err(_) => None,
-        })
-        .collect();
-    working.sort_by(|a, b| a.latency_ms.cmp(&b.latency_ms).then_with(|| a.bare.cmp(&b.bare)));
-    working
-}
-
-fn fetch_source(url: &str, default_scheme: &str, out: &mut Vec<ProxySpec>, seen: &mut Vec<String>) {
-    let config = net_trust::agent_config()
-        .timeout_global(Some(Duration::from_secs(10)))
-        .http_status_as_error(false)
-        .max_redirects(4);
-    let agent = net_trust::build_agent(config.build());
-    let Ok(mut response) = agent
-        .get(url)
-        .header("Accept", "text/plain")
-        .header("User-Agent", "skuycode-router-pool")
-        .call()
-    else {
-        return;
-    };
-    if response.status().as_u16() != 200 {
-        return;
-    }
-    let Ok(body) = response
-        .body_mut()
-        .with_config()
-        .limit(512 * 1024)
-        .read_to_string()
-    else {
-        return;
-    };
-    let mut taken = 0usize;
-    for raw in body.lines() {
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let candidate = if line.contains("://") {
-            line.to_owned()
-        } else {
-            format!("{default_scheme}://{line}")
-        };
-        let Ok(spec) = ProxySpec::parse(&candidate) else { continue };
-        if spec.has_credentials() {
-            continue;
-        }
-        if !public_target(&spec.host, spec.port, false) {
-            continue;
-        }
-        let bare = spec.bare_url();
-        if seen.iter().any(|existing| existing == &bare) {
-            continue;
-        }
-        seen.push(bare);
-        out.push(spec);
-        taken += 1;
-        // Cap per source so verification stays bounded and fresh entries come first.
-        if taken >= 24 {
-            break;
-        }
-    }
-}
-
-fn auto_candidates(step: &dyn Fn(Msg)) -> Vec<ProxySpec> {
-    let mut out: Vec<ProxySpec> = Vec::new();
-    let mut seen: Vec<String> = Vec::new();
-    for &(_proto, scheme, url) in AUTO_SOURCES {
-        step_text(step, format!("Fetching public {scheme} proxy list…"));
-        fetch_source(url, scheme, &mut out, &mut seen);
-    }
-    // Interleave HTTP and SOCKS5 candidates so both kinds get tested early.
-    let mut http: Vec<ProxySpec> = Vec::new();
-    let mut socks: Vec<ProxySpec> = Vec::new();
-    for spec in out {
-        if spec.is_socks() {
-            socks.push(spec);
-        } else {
-            http.push(spec);
-        }
-    }
-    let mut interleaved = Vec::new();
-    let mut hi = 0;
-    let mut si = 0;
-    while hi < http.len() || si < socks.len() {
-        for _ in 0..2 {
-            if hi < http.len() {
-                interleaved.push(http[hi].clone());
-                hi += 1;
-            }
-        }
-        if si < socks.len() {
-            interleaved.push(socks[si].clone());
-            si += 1;
-        }
-    }
-    interleaved.truncate(72);
-    interleaved
-}
-
 fn pool_job(
     prefs: &Prefs,
     kind: PoolKind,
@@ -398,11 +188,18 @@ fn pool_job(
                             specs.push(spec);
                         }
                     }
-                    step_text(step, format!("Testing {} manual prox{}…", specs.len(), if specs.len() == 1 { "y" } else { "ies" }));
-                    let results = measure_batch(&specs, false);
-                    report.tested = results.len();
-                    report.failed = results.iter().filter(|(_, r)| r.is_err()).count();
-                    working = sorted_working(results);
+                    step_text(
+                        step,
+                        format!(
+                            "Testing {} manual prox{} through real traces…",
+                            specs.len(),
+                            if specs.len() == 1 { "y" } else { "ies" }
+                        ),
+                    );
+                    let batch = verify::verify_pool(&specs, false, step);
+                    report.tested = batch.tested;
+                    working = batch.working;
+                    report.failed = report.tested.saturating_sub(working.len());
                 }
                 Err(err) => {
                     report.detail = err.clone();
@@ -412,24 +209,22 @@ fn pool_job(
             }
         }
         PoolKind::Auto => {
-            let candidates = auto_candidates(step);
+            let candidates = sources::auto_candidates(step);
             if candidates.is_empty() {
                 report.detail = "No public proxy lists could be fetched. Check the internet connection or use Manual mode.".into();
                 let outcome = fail_outcome(report.detail.clone(), Some(proxy_report(&prefs)));
                 return (outcome, report);
             }
-            step_text(step, format!("Testing {} public proxies for speed and reachability…", candidates.len()));
-            let results = measure_batch(&candidates, true);
-            report.tested = results.len();
-            report.failed = results.iter().filter(|(_, r)| r.is_err()).count();
-            let mut all = sorted_working(results);
-            let before = all.len();
-            all.retain(|w| w.latency_ms <= AUTO_MAX_LATENCY_MS);
-            let too_slow = before.saturating_sub(all.len());
-            report.failed += too_slow;
-            all.truncate(POOL_MAX);
-            // sorted already puts sub-100 ms exits first.
-            working = all;
+            step_text(
+                step,
+                format!("Testing {} public proxies through real traces…", candidates.len()),
+            );
+            let batch = verify::verify_pool(&candidates, true, step);
+            report.tested = batch.tested;
+            working = batch.working;
+            working.retain(|w| w.latency_ms <= AUTO_MAX_LATENCY_MS);
+            working.truncate(POOL_MAX);
+            report.failed = report.tested.saturating_sub(working.len());
         }
         PoolKind::Rotate => {
             // Try the existing pool (manual list, or cached auto proxies), excluding current.
@@ -447,14 +242,21 @@ fn pool_job(
                     specs.push(spec);
                 }
             }
-            step_text(step, format!("Testing {} alternate prox{}…", specs.len(), if specs.len() == 1 { "y" } else { "ies" }));
-            let results = measure_batch(&specs, prefs.pool_auto);
-            report.tested = results.len();
-            report.failed = results.iter().filter(|(_, r)| r.is_err()).count();
-            working = sorted_working(results);
+            step_text(
+                step,
+                format!(
+                    "Testing {} alternate prox{} through real traces…",
+                    specs.len(),
+                    if specs.len() == 1 { "y" } else { "ies" }
+                ),
+            );
+            let batch = verify::verify_pool(&specs, prefs.pool_auto, step);
+            report.tested = batch.tested;
+            working = batch.working;
             if prefs.pool_auto {
                 working.retain(|w| w.latency_ms <= AUTO_MAX_LATENCY_MS);
             }
+            report.failed = report.tested.saturating_sub(working.len());
             if working.is_empty() && prefs.pool_auto {
                 // Auto mode may refresh dead/exhausted exits from the public lists.
                 step_text(step, "No cached alternate works; refreshing Auto Proxy Pool…");
@@ -467,17 +269,12 @@ fn pool_job(
         report.working = working.clone();
         let msg = if report.auto_mode {
             format!(
-                "Auto Proxy Pool found only {} working exit{} (need at least {POOL_MIN}). {} tested, {} failed. Try again later or use Manual mode.",
+                "Auto Proxy Pool found only {} working exit{} (need at least {POOL_MIN}). Try again later or use Manual mode.",
                 working.len(),
-                if working.len() == 1 { "" } else { "s" },
-                report.tested,
-                report.failed
+                if working.len() == 1 { "" } else { "s" }
             )
         } else {
-            format!(
-                "No working proxy in the list ({} tested, {} failed). Manual mode is never overwritten by public lists; fix the entries and verify again.",
-                report.tested, report.failed
-            )
+            "No working proxy in the list. Manual mode is never overwritten by public lists; fix the entries and verify again.".to_owned()
         };
         report.detail = msg.clone();
         if kind == PoolKind::Auto && !working.is_empty() {
@@ -486,42 +283,51 @@ fn pool_job(
         let outcome = fail_outcome(msg, Some(proxy_report(&prefs)));
         return (outcome, report);
     }
-    let selected = working[0].bare.clone();
-    report.selected = Some(selected.clone());
     report.working = working.clone();
-    if kind == PoolKind::Auto {
-        prefs.pool_cache = working.iter().take(POOL_MAX).map(|w| w.bare.clone()).collect();
-    }
-    prefs.proxy = selected.clone();
-    prefs.backend = Backend::Proxy;
-    let count_note = if report.working.len() < POOL_MIN {
-        format!(" Only {} working prox{} verified (recommended at least {POOL_MIN}).", report.working.len(), if report.working.len() == 1 { "y is" } else { "ies are" })
-    } else {
-        format!(" {} working prox{} verified (fastest {} ms).", report.working.len(), if report.working.len() == 1 { "y" } else { "ies" }, report.working[0].latency_ms)
-    };
-    let mut outcome = proxy_enable(&prefs, step);
+    let first = working[0].bare.clone();
+    let candidates: Vec<String> = working.iter().take(8).map(|w| w.bare.clone()).collect();
+    let mut enable_prefs = prefs.clone();
+    enable_prefs.proxy = first.clone();
+    let outcome = proxy_enable(&enable_prefs, &candidates, step);
+    let winner = outcome
+        .report
+        .as_ref()
+        .map(|r| r.proxy_bare.clone())
+        .filter(|bare| !bare.is_empty())
+        .unwrap_or_else(|| first.clone());
     if outcome.ok {
-        outcome.summary.push_str(&count_note);
-        if kind == PoolKind::Rotate {
-            rotation_guard::clear();
+        if let Some(pos) = report.working.iter().position(|w| w.bare == winner) {
+            let item = report.working.remove(pos);
+            report.working.insert(0, item);
+        }
+        report.selected = Some(winner);
+        if kind == PoolKind::Auto {
+            prefs.pool_cache = report.working.iter().take(POOL_MAX).map(|w| w.bare.clone()).collect();
+            prefs.proxy = report.selected.clone().unwrap_or_default();
+            prefs.backend = Backend::Proxy;
         }
     }
-    report.detail = format!("Tested {} · working {} · failed {}{}", report.tested, report.working.len(), report.failed, count_note);
+    if outcome.ok && kind == PoolKind::Rotate {
+        rotation_guard::clear();
+    }
+    // Counts are formatted once by `pool_detail`/diagnostics from the report fields; the detail
+    // text only carries unique context so stats never repeat in the dialog.
+    report.detail.clear();
     (outcome, report)
 }
 
-fn run_pool_job(prefs: &Prefs, kind: PoolKind, manual_text: Option<&str>, step: &dyn Fn(Msg)) -> Outcome {
-    let (outcome, report) = pool_job(prefs, kind, manual_text, step);
-    step(Msg::Pool(Box::new(report)));
-    outcome
+pub(crate) fn job_pool_verify(prefs: &Prefs, _text: &str, _step: &dyn Fn(Msg)) -> Outcome {
+    fail_outcome(
+        "Proxy support is disabled. SkuyRouter now uses Cloudflare WARP only; use Cloudflare WARP instead.",
+        Some(proxy_report(prefs)),
+    )
 }
 
-pub(crate) fn job_pool_verify(prefs: &Prefs, text: &str, step: &dyn Fn(Msg)) -> Outcome {
-    run_pool_job(prefs, PoolKind::Manual, Some(text), step)
-}
-
-pub(crate) fn job_pool_fetch(prefs: &Prefs, step: &dyn Fn(Msg)) -> Outcome {
-    run_pool_job(prefs, PoolKind::Auto, None, step)
+pub(crate) fn job_pool_fetch(prefs: &Prefs, _step: &dyn Fn(Msg)) -> Outcome {
+    fail_outcome(
+        "Proxy support is disabled. SkuyRouter now uses Cloudflare WARP only; use Cloudflare WARP instead.",
+        Some(proxy_report(prefs)),
+    )
 }
 
 /// Measures the current pool's alternate exits (Manual list or cached Auto pool), excluding the
@@ -544,24 +350,22 @@ pub(crate) fn rotate_candidates(prefs: &Prefs, step: &dyn Fn(Msg)) -> (Vec<PoolW
     step_text(
         step,
         format!(
-            "Testing {} pool exit{} for the next recovery route…",
+            "Testing {} pool exit{} through real traces…",
             specs.len(),
             if specs.len() == 1 { "y" } else { "ies" }
         ),
     );
-    let results = measure_batch(&specs, prefs.pool_auto);
-    let tested = results.len();
-    let failed = results.iter().filter(|(_, r)| r.is_err()).count();
-    let mut working = sorted_working(results);
+    let batch = verify::verify_pool(&specs, prefs.pool_auto, step);
+    let mut working = batch.working;
     if prefs.pool_auto {
         working.retain(|w| w.latency_ms <= AUTO_MAX_LATENCY_MS);
     }
     let report = PoolReport {
         kind: PoolKind::Rotate,
         auto_mode: prefs.pool_auto,
-        tested,
+        tested: batch.tested,
+        failed: batch.tested.saturating_sub(working.len()),
         working: working.clone(),
-        failed,
         selected: None,
         manual: None,
         detail: String::new(),
@@ -571,7 +375,7 @@ pub(crate) fn rotate_candidates(prefs: &Prefs, step: &dyn Fn(Msg)) -> (Vec<PoolW
 
 /// Fetches and verifies fresh Auto Proxy Pool exits from the keyless public lists.
 pub(crate) fn fresh_auto_candidates(step: &dyn Fn(Msg)) -> Vec<PoolWorking> {
-    let candidates = auto_candidates(step);
+    let candidates = sources::auto_candidates(step);
     if candidates.is_empty() {
         return Vec::new();
     }
@@ -583,8 +387,8 @@ pub(crate) fn fresh_auto_candidates(step: &dyn Fn(Msg)) -> Vec<PoolWorking> {
             if candidates.len() == 1 { "y" } else { "ies" }
         ),
     );
-    let results = measure_batch(&candidates, true);
-    let mut working = sorted_working(results);
+    let batch = verify::verify_pool(&candidates, true, step);
+    let mut working = batch.working;
     working.retain(|w| w.latency_ms <= AUTO_MAX_LATENCY_MS);
     working.truncate(POOL_MAX);
     working

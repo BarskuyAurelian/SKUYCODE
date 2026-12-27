@@ -55,7 +55,7 @@ pub(crate) fn sentence(text: &str) -> String {
 }
 
 /// Which way a probe leaves this machine: through WARP's local proxy, a SOCKS bridge, or an
-/// external Proxy Pool exit URL.
+/// legacy proxy exit URL (Proxy support is disabled).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Route {
     /// Loopback HTTP proxy (WARP's local proxy or SKUYCODE's SOCKS bridge).
@@ -217,8 +217,10 @@ pub(crate) fn probe_route(route: Route, deadline: Instant, max_each: Duration) -
             Err(err) => failures.push(format!("built-in HTTP client: {err}")),
         }
     }
+    // `Route::Proxy` is always a loopback HTTP proxy (WARP's local proxy or SKUYCODE's
+    // HTTP->SOCKS5 bridge), so curl must never retry it as `socks5h://127.0.0.1`.
     let curls: &[(&str, &str)] = match route {
-        Route::Proxy(_) => &[("http", "curl over HTTP proxy"), ("socks5h", "curl over SOCKS5 proxy")],
+        Route::Proxy(_) => &[("http", "curl over HTTP proxy")],
         Route::Url(_) => &[("", "curl over the configured proxy")],
     };
     for &(scheme, label) in curls {

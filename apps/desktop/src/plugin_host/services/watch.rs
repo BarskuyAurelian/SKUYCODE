@@ -8,6 +8,7 @@ mod dispatch;
 
 pub use dispatch::{baseline, fire_watched, sync_editor_watches};
 
+#[cfg(feature = "perf-monitor")]
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -44,6 +45,7 @@ impl CachedSessionSweep {
         ROUTED_PAYLOAD_CACHE.with_borrow_mut(|slot| *slot = None);
     }
 
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn estimated_bytes(&self, seen_bytes: &mut HashSet<usize>) -> usize {
         self.rows.iter().fold(
             self.rows.capacity().saturating_mul(size_of::<(Arc<str>, u64)>()),

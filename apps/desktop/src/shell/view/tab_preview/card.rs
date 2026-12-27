@@ -40,6 +40,7 @@ pub(super) struct CardContent {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl CardContent {
+    #[cfg(feature = "perf-monitor")]
     pub(super) fn heap_bytes(&self) -> usize {
         self.project
             .capacity()

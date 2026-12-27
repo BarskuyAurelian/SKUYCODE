@@ -125,6 +125,7 @@ impl ServerPeer {
     /// Approximate heap bytes retained by queued SSE events (`stream.events`, `stream.pending`)
     /// and member `heard` queues on this peer, deduplicating shared `Rc<Heard>` / `Arc<str>`
     /// pointers against `seen`.
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn stream_backlog_bytes(&self, seen: &mut HashSet<usize>) -> usize {
         let mut total = self.stream.events.estimated_bytes_dedup(seen);
         if let Ok(pending) = self.stream.pending.try_borrow() {
@@ -234,9 +235,11 @@ impl Link {
     }
 
     /// Shared [`ServerPeer`] pointer identity for deduplicating memory accounting across servers.
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn peer_id(&self) -> Option<usize> { self.peer.as_ref().map(|p| Rc::as_ptr(p) as usize) }
 
     /// Approximate heap bytes retained by this link's shared peer stream queues (`0` before join).
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn stream_backlog_bytes(&self, seen: &mut HashSet<usize>) -> usize {
         self.peer.as_ref().map_or(0, |p| p.stream_backlog_bytes(seen))
     }

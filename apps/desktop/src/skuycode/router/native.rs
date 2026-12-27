@@ -6,12 +6,13 @@ use opencode_ui::{
     palette::{Pal, kit},
     widgets::{self, DialogKind, Fit},
 };
-use rune::{El, Key, TextEdit, Tx, row, spacer, text};
+use rune::{El, Key, Tx, row, spacer, text};
 use rune_kit::ButtonVariant;
 
-use super::{Backend, Job, Msg, Outcome, Prefs, Report, load_prefs, proxy_pool_configured, save_prefs, worker::run_job};
+use super::{Backend, Job, Msg, Outcome, Prefs, Report, load_prefs, save_prefs, worker::run_job};
 use crate::{App, pickers::PickerHost as _, rotation_guard};
 
+mod auto_budget;
 mod mode;
 mod poll;
 use mode::{ModeEvent, RouterMode, mode_label, step_mode};
@@ -29,8 +30,6 @@ const AUTO_MIN_GAP_MS: i64 = 10_000;
 /// A rotated route that stays free of limit hits for this long counts as stable and resets the
 /// misfire backoff, so a route that cannot escape the limit slows down instead of looping.
 const AUTO_STABLE_MS: i64 = 180_000;
-/// Minimum gap between automatic Proxy Pool refreshes triggered by the watchdog.
-const AUTO_POOL_REFRESH_GAP_MS: i64 = 60_000;
 
 enum Phase {
     Idle,
@@ -57,9 +56,6 @@ struct RouterState {
     phase: Phase,
     lines: Vec<String>,
     report: Option<Report>,
-    pool: Option<super::worker::PoolReport>,
-    /// Proxy Pool report published by the currently running job, applied once on completion.
-    fresh_pool: Option<super::worker::PoolReport>,
     /// When the last recovery finished (or started), for the automatic retry interval.
     last_auto_ms: i64,
     /// The free-limit hold the last recovery was for, so a new limit hit is recognised.
@@ -77,13 +73,11 @@ struct RouterState {
     last_watch_ms: i64,
     /// A background liveness check in flight.
     watch_rx: Option<Receiver<bool>>,
-    /// When the Auto Proxy Pool last refreshed automatically.
-    last_pool_refresh_ms: i64,
-    /// Multi-line manual Proxy Pool editor (raw text is never persisted; credentials go to the OS keyring on verify).
-    manual_edit: TextEdit,
     /// Shared IP-rotation cooldown (Cloudflare refused a new registration), refreshed by `poll`.
     cooldown: Option<rotation_guard::Cooldown>,
     last_cooldown_check_ms: i64,
+    /// Persistent per-hold automatic recovery budget (attempts, backoff anchor, last error).
+    auto_budget: auto_budget::AutoBudget,
 }
 
 fn refresh_cooldown_state(state: &mut RouterState, wall: i64, force: bool) -> bool {
@@ -152,6 +146,46 @@ impl Feature<App> for RouterFeature {
 
 fn now_ms(s: &App) -> i64 {
     *s.now_ms
+}
+
+/// Collapses control characters and runs of whitespace so CLI output cannot inject line breaks or
+/// escape sequences into toasts, tooltips and dialog lines.
+pub(super) fn clean_text(text: &str, max: usize) -> String {
+    let mut out = String::new();
+    let mut pending_space = false;
+    let mut count = 0usize;
+    for ch in text.chars() {
+        if ch.is_control() || ch.is_whitespace() {
+            pending_space = !out.is_empty();
+            continue;
+        }
+        if pending_space {
+            if count >= max {
+                break;
+            }
+            out.push(' ');
+            count += 1;
+            pending_space = false;
+        }
+        if count >= max {
+            break;
+        }
+        out.push(ch);
+        count += 1;
+    }
+    out
+}
+
+pub(super) fn toast_say(s: &mut App, title: &str, text: &str) {
+    crate::status_toast::say(s, title, clean_text(text, 260));
+}
+
+pub(super) fn toast_ok(s: &mut App, title: &str, text: &str) {
+    crate::status_toast::succeed(s, title, clean_text(text, 260));
+}
+
+pub(super) fn toast_fail(s: &mut App, title: &str, text: &str) {
+    crate::status_toast::fail(s, title, clean_text(text, 260));
 }
 
 fn open(s: &mut App, tx: &mut Tx) {
@@ -250,7 +284,7 @@ pub(crate) fn stamp(s: &App) -> u64 {
     s.kernel.slots.version(&STATE)
 }
 
-/// Whether a combined recovery rotation is currently running in the SkuyRouter worker.
+/// Whether a Cloudflare WARP recovery rotation is currently running in the SkuyRouter worker.
 pub(crate) fn recovery_running(s: &App) -> bool {
     let state = s.kernel.slots.get(&STATE);
     matches!(&state.phase, Phase::Busy { job: Job::Rotate { .. }, .. })
@@ -262,15 +296,40 @@ pub(crate) fn state_loaded(s: &App) -> bool {
     s.kernel.slots.get(&STATE).loaded
 }
 
-/// Whether the free-usage guard may recover automatically through SkuyRouter's combined
-/// WARP + Proxy Pool exits (routing on and Auto-recover on).
+/// Whether the free-usage guard may recover automatically through SkuyRouter's Cloudflare
+/// WARP-only rotation. Auto-recover is the single switch: routing may be Off when the limit hits
+/// (a verified WARP exit turns routing on automatically), and Auto off means no automatic
+/// activation. A personal, non-managed Cloudflare WARP client must be available.
 pub(crate) fn auto_recover_enabled(s: &App) -> bool {
     let state = s.kernel.slots.get(&STATE);
-    state.loaded && state.prefs.enabled && state.prefs.auto
+    state.loaded && state.prefs.auto && super::auto_source_available(&state.prefs)
 }
 
-/// Starts an explicit combined WARP + Proxy Pool recovery from the free-usage panel's
-/// Retry recovery action, even when automatic recovery is off.
+/// One-line automatic recovery budget for diagnostics: persistent attempts for the current hold,
+/// the limit and the last recorded failure reason.
+pub(super) fn diagnostics_budget_line(s: &App) -> String {
+    let state = s.kernel.slots.get(&STATE);
+    let hold = crate::free_limit::hold_reset(s);
+    let budget = &state.auto_budget;
+    if hold.is_some() && budget.hold == auto_budget::hold_key(hold) {
+        format!(
+            "auto-recover {} · attempts {}/{} for this hold · last error: {}",
+            if state.prefs.auto { "on" } else { "off" },
+            budget.failures,
+            auto_budget::AUTO_MAX_FAILURES,
+            if budget.last_error.is_empty() { "none" } else { budget.last_error.as_str() }
+        )
+    } else {
+        format!(
+            "auto-recover {} · attempts 0/{} for this hold",
+            if state.prefs.auto { "on" } else { "off" },
+            auto_budget::AUTO_MAX_FAILURES
+        )
+    }
+}
+
+/// Starts an explicit Cloudflare WARP recovery from the free-usage panel's Retry recovery
+/// action, even when automatic recovery is off.
 pub(crate) fn try_recovery(s: &mut App) -> Result<(), String> {
     let wall = rotation_guard::now_ms();
     {
@@ -281,14 +340,11 @@ pub(crate) fn try_recovery(s: &mut App) -> Result<(), String> {
                     .into(),
             );
         }
-        let proxy_configured = proxy_pool_configured(&state.prefs);
-        if let Some(cd) = rotation_guard::active(wall)
-            && !proxy_configured
-        {
+        if let Some(cd) = rotation_guard::active(wall) {
             return Err(rotation_guard::wait_message(&cd, wall));
         }
     }
-    if spawn_job(s, Job::Rotate { auto: true }) {
+    if spawn_job(s, Job::Rotate { auto: true, manual: true }) {
         Ok(())
     } else {
         Err("SkuyRouter could not start the recovery worker. Press Retry recovery again.".into())
@@ -317,13 +373,7 @@ fn spawn_job(s: &mut App, job: Job) -> bool {
     }
     if matches!(job, Job::Rotate { .. }) {
         let wall = rotation_guard::now_ms();
-        let proxy_configured = {
-            let state = s.kernel.slots.get(&STATE);
-            proxy_pool_configured(&state.prefs)
-        };
-        if let Some(cd) = rotation_guard::active(wall)
-            && !proxy_configured
-        {
+        if let Some(cd) = rotation_guard::active(wall) {
             let message = rotation_guard::wait_message(&cd, wall);
             {
                 let state = s.kernel.slots.get_mut(&STATE);
@@ -331,8 +381,8 @@ fn spawn_job(s: &mut App, job: Job) -> bool {
                 state.last_cooldown_check_ms = wall;
                 push_line(state, message.clone());
             }
-            if matches!(job, Job::Rotate { auto: false }) {
-                crate::status_toast::say(s, "SkuyRouter", &message);
+            if matches!(job, Job::Rotate { auto: false, .. }) {
+                toast_say(s, "SkuyRouter", &message);
             }
             return false;
         }
@@ -351,8 +401,8 @@ fn spawn_job(s: &mut App, job: Job) -> bool {
             }
         };
         match job_for_thread {
-            Job::Rotate { auto } => {
-                let outcome = run_job(Job::Rotate { auto }, prefs, &step);
+            Job::Rotate { auto, manual } => {
+                let outcome = run_job(Job::Rotate { auto, manual }, prefs, &step);
                 step(Msg::Done(Box::new(outcome)));
             }
             other => {
@@ -368,20 +418,19 @@ fn spawn_job(s: &mut App, job: Job) -> bool {
             let state = s.kernel.slots.get_mut(&STATE);
             if matches!(job, Job::Deactivate { .. }) {
                 step_mode(state, ModeEvent::DisableStarted);
-            } else if matches!(job, Job::Enable | Job::PoolVerify { .. } | Job::PoolFetch) {
+            } else if matches!(job, Job::Enable | Job::Install) {
                 step_mode(state, ModeEvent::EnableStarted);
-            } else if matches!(job, Job::Status | Job::Repair | Job::Rotate { .. }) && state.prefs.enabled {
+            } else if matches!(job, Job::Rotate { .. })
+                || (matches!(job, Job::Status | Job::Repair) && state.prefs.enabled)
+            {
+                // A WARP recovery also runs while routing is Off (Auto-recover turns it on
+                // only after a verified exit), so show Checking while its worker is busy.
                 step_mode(state, ModeEvent::CheckStarted);
             }
             let clears_limit = matches!(job, Job::Rotate { .. });
-            let keeps_pool = matches!(job, Job::PoolVerify { .. } | Job::PoolFetch | Job::Rotate { .. });
             state.phase = Phase::Busy { rx, job };
             state.watch_rx = None;
-            state.fresh_pool = None;
             state.lines.clear();
-            if !keeps_pool {
-                state.pool = None;
-            }
             if clears_limit {
                 state.last_auto_ms = at;
                 state.last_hold = hold;
@@ -391,8 +440,12 @@ fn spawn_job(s: &mut App, job: Job) -> bool {
         Err(err) => {
             let summary = format!("Could not start the SkuyRouter worker: {err}");
             let rotate = matches!(job, Job::Rotate { .. });
+            let auto_rotate = matches!(job, Job::Rotate { auto: true, .. });
+            let manual_rotate = matches!(job, Job::Rotate { manual: true, .. });
+            let hold = crate::free_limit::hold_reset(s);
             let now = now_ms(s);
             let mut save = false;
+            let mut mark_failed = rotate;
             {
                 let state = s.kernel.slots.get_mut(&STATE);
                 push_line(state, summary.clone());
@@ -404,15 +457,25 @@ fn spawn_job(s: &mut App, job: Job) -> bool {
                     state.last_auto_ms = now;
                     state.last_ok = false;
                     state.auto_failures = state.auto_failures.saturating_add(1);
+                    if auto_rotate && !manual_rotate {
+                        let _ = auto_budget::begin_attempt(hold, now);
+                        let budget = auto_budget::complete_fail(hold, now, &summary);
+                        let exhausted = budget.failures >= auto_budget::AUTO_MAX_FAILURES
+                            || !state.prefs.auto;
+                        state.auto_budget = budget;
+                        mark_failed = exhausted;
+                    }
                 }
             }
             if rotate {
                 if save {
                     save_prefs(&s.kernel.slots.get(&STATE).prefs);
                 }
-                crate::free_limit::recovery_failed(s, &summary);
-                if matches!(job, Job::Rotate { auto: false }) {
-                    crate::status_toast::fail(s, "SkuyRouter", &summary);
+                if mark_failed {
+                    crate::free_limit::recovery_failed(s, &summary);
+                }
+                if !auto_rotate || manual_rotate {
+                    toast_fail(s, "SkuyRouter", &summary);
                 }
             }
             false
@@ -433,11 +496,6 @@ fn report_alive(outcome_ok: bool, enable_routing: bool, report: Option<&Report>)
         return Some(true);
     }
     report.map(|r| if r.backend == "warp" { r.tunnel_ok } else { r.connected })
-}
-
-fn init_manual_edit(prefs: &Prefs) -> TextEdit {
-    let text = prefs.pool_manual.join("\n");
-    TextEdit::new(text.as_str())
 }
 
 fn set_attention(state: &mut RouterState, next: Option<String>) -> bool {

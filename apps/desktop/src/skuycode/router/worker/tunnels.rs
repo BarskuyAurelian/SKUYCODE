@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+
 use super::*;
 
 pub(crate) fn proxy_report(prefs: &Prefs) -> Report {
@@ -8,6 +10,7 @@ pub(crate) fn proxy_report(prefs: &Prefs) -> Report {
         }
         Ok(spec) => {
             report.mode = format!("Proxy · {}", spec.redacted());
+            report.proxy_bare = spec.bare_url();
             let route = if spec.is_socks() {
                 match super::ensure_socks_proxy_bridge(&spec) {
                     Ok(port) => Route::Proxy(port),

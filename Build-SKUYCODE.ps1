@@ -32,7 +32,24 @@ try {
     if ($Optimized) {
         $compileArgs += @('--config','profile.release-quick.opt-level=2','--config','profile.release-quick.codegen-units=64')
     }
-    cargo @compileArgs
+    # Cargo's `[patch]` table cannot be target-scoped, so the Wayland/Linux-only
+    # `sctk-adwaita` patch is unused on Windows and Cargo prints one benign
+    # `warning: patch ... was not used in the crate graph` block. Drop only that
+    # warning and its help lines; every other Cargo diagnostic is printed as-is.
+    $skipPatchHelp = 0
+    cargo @compileArgs 2>&1 | ForEach-Object {
+        $line = "$_"
+        if ($skipPatchHelp -gt 0 -and $line -match '^(help:|      )') {
+            $skipPatchHelp--
+            return
+        }
+        $skipPatchHelp = 0
+        if ($line -match '^warning: patch `.*` was not used in the crate graph$') {
+            $skipPatchHelp = 4
+            return
+        }
+        $line
+    }
     if ($LASTEXITCODE) { throw 'Cargo build failed. Check the first error above.' }
     Copy-Item (Join-Path $env:CARGO_TARGET_DIR "$target/$profile/opencode-desktop.exe") "$out/SKUYCODE.exe"
     foreach ($file in @('LICENSE','THIRD_PARTY_NOTICES.md','Install.bat','skuycode/START-HERE.txt','skuycode/Install-SKUYCODE.ps1','skuycode/OpenCode-CLI-LICENSE.txt')) {

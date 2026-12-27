@@ -573,6 +573,7 @@ impl super::State {
     }
 
     /// Non-blocking sum of un-adopted prefetched page bytes in `Pages::ready` (`0` if contended).
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn estimated_bytes(&self) -> usize {
         let Some(pool) = &self.pool else {
             return 0;

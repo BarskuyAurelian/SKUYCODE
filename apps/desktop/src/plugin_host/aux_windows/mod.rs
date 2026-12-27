@@ -667,7 +667,7 @@ mod native {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{
-    AUX_MANAGER, AuxEntry, AuxWindowManager, WindowAction, apply_action, build, changes, close_all,
+    AUX_MANAGER, WindowAction, apply_action, build, changes, close_all,
     has_open, hide_all, is_open_in, list_version, reap_plugin, show_all, sync_renders, version,
 };
 #[cfg(not(target_arch = "wasm32"))]

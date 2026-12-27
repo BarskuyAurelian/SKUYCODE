@@ -1,10 +1,10 @@
 //! Free-usage guard (`packages/app/src/session/composer/free-limit-panel.tsx`,
-//! `anomalyco/opencode#63531`, SkuyRouter combined recovery).
+//! `anomalyco/opencode#63531`, SkuyRouter Cloudflare WARP-only recovery).
 //!
 //! Free usage on OpenCode Zen is counted per network address (IP) per UTC day, not per session,
 //! so one `provider.free-limit` refusal holds across sessions and restarts until its reset
 //! timestamp. Instead of blocking the composer immediately, the guard enters `Recovering` and lets
-//! SkuyRouter try the combined Cloudflare WARP + Proxy Pool exits. While `Recovering` (a recovery
+//! SkuyRouter rotate Cloudflare WARP to a fresh exit. While `Recovering` (a recovery
 //! exit remains) the composer and its draft stay mounted. Only after every tried exit fails does
 //! the guard stop in `Exhausted`, where this panel replaces the composer with the honest status,
 //! the next reset time, and Retry recovery / Reset usage / Connect actions. Connecting a paid
@@ -29,12 +29,13 @@ const STORAGE_NS: &str = "opencode.global.dat";
 const STORAGE_KEY: &str = "free-limit";
 /// Plain-language note on how OpenCode Zen counts free usage (kept literal so every locale shows it).
 pub(crate) const QUOTA_NOTE: &str = "OpenCode Zen counts free usage per network address (IP) per UTC day, shared across its free models. It is refused before inference and resets at 00:00 UTC. Shared Cloudflare WARP addresses are often already used up.";
-/// Honest status shown after every configured WARP/Proxy Pool exit failed the strict probe.
+/// Honest status shown after every tried Cloudflare WARP exit failed the strict probe.
 pub(crate) const DETAIL_ALL_EXHAUSTED: &str =
-    "Every tried Cloudflare WARP and Proxy Pool exit is still rate-limited for free usage.";
-/// Honest status when automatic recovery is not configured (routing off or Auto-recover off).
+    "Every tried Cloudflare WARP exit is still rate-limited for free usage.";
+/// Honest status when automatic recovery is not configured (Auto-recover off, or no personal
+/// Cloudflare WARP client is available).
 pub(crate) const DETAIL_AUTO_OFF: &str =
-    "Automatic recovery is off (SkuyRouter routing or Auto-recover is off), so no recovery exit was tried. Use Retry recovery to try Cloudflare WARP and the Proxy Pool, or Reset usage.";
+    "Automatic recovery is off (SkuyRouter Auto-recover is off, or no Cloudflare WARP client is available), so no recovery exit was tried. Use Retry recovery to rotate Cloudflare WARP, or Reset usage.";
 /// `MAX_RETRY_AFTER_MS` (`usage-exceeded-dialogs.tsx:21`): 45 days.
 const MAX_RETRY_AFTER_MS: i64 = 45 * 86_400_000;
 
@@ -49,8 +50,8 @@ pub(crate) static FREE_LIMIT: Slot<FreeLimit> = Slot::new();
 /// Explicit free-limit guard lifecycle:
 /// - `Unloaded`: storage has not hydrated yet.
 /// - `Clear`: no hold; or the hold/reset timestamp passed.
-/// - `Recovering`: a free-limit refusal was seen; SkuyRouter is trying the combined WARP + Proxy
-///   Pool exits. The composer and draft stay mounted (never blocked/replaced).
+/// - `Recovering`: a free-limit refusal was seen; SkuyRouter is rotating Cloudflare WARP. The
+///   composer and draft stay mounted (never blocked/replaced).
 /// - `Exhausted`: every tried exit is still limited; the panel replaces the composer with the
 ///   honest reason, reset time and Retry/Reset actions.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -79,7 +80,7 @@ pub struct FreeLimit {
 pub enum Event {
     Hydrated { reset_at: Option<i64>, detail: Option<String>, can_recover: bool, now_ms: i64 },
     LimitHit { created_ms: i64, retry_after_ms: Option<i64>, session: Option<String>, can_recover: bool },
-    /// The combined WARP + Proxy recovery worker could not find a verified free-usage exit.
+    /// The Cloudflare WARP recovery worker could not find a verified free-usage exit.
     RecoveryFailed { detail: String },
     /// User pressed Retry recovery on the exhausted panel.
     Retry { now_ms: i64 },
@@ -259,7 +260,7 @@ fn can_auto_recover(_s: &App) -> bool {
 
 /// Records a `provider.free-limit` step failure from any session (`free-limit-panel.tsx:28-34`).
 /// With automatic recovery available the guard enters non-blocking `Recovering` and lets
-/// SkuyRouter rotate through WARP + Proxy Pool; otherwise it stops in `Exhausted` with actions.
+/// SkuyRouter rotate Cloudflare WARP; otherwise it stops in `Exhausted` with actions.
 pub(crate) fn on_step_failed(s: &mut App, data: &Value) -> bool {
     if data["error"]["type"].as_str() != Some("provider.free-limit") {
         return false;
@@ -349,7 +350,7 @@ pub(crate) fn exhausted(s: &App) -> bool {
     matches!(s.kernel.slots.get(&FREE_LIMIT).state, State::Exhausted { .. }) && active(s)
 }
 
-/// Whether SkuyRouter's automatic combined recovery should run now for this hold.
+/// Whether SkuyRouter's automatic Cloudflare WARP recovery should run now for this hold.
 pub(crate) fn wants_recovery(s: &App) -> bool {
     recovering(s)
 }
@@ -380,7 +381,7 @@ pub(crate) fn status_line(s: &App) -> Option<String> {
     match &s.kernel.slots.get(&FREE_LIMIT).state {
         State::Recovering { reset_at, .. } if unexpired(&s.kernel.slots.get(&FREE_LIMIT).state, *s.now_ms) => {
             Some(format!(
-                "Free-usage guard: recovering through Cloudflare WARP / Proxy Pool; the composer and draft stay available. {}",
+                "Free-usage guard: recovering through Cloudflare WARP; the composer and draft stay available. {}",
                 reset_text(reset_at)
             ))
         }
@@ -395,7 +396,7 @@ pub(crate) fn status_line(s: &App) -> Option<String> {
 }
 
 /// Retry recovery from the exhausted panel: moves back to `Recovering`, persists the hold, and
-/// asks SkuyRouter to try the combined WARP + Proxy Pool exits now (even if Auto-recover is off).
+/// asks SkuyRouter to rotate Cloudflare WARP now (even if Auto-recover is off).
 pub(crate) fn retry(s: &mut App, tx: &mut Tx) {
     if dispatch(s, Event::Retry { now_ms: *s.now_ms }) {
         tx.animated();
@@ -533,8 +534,8 @@ fn formatted_reset(reset_at: Option<i64>, now_ms: i64) -> Option<String> {
     }
 }
 
-/// Retry recovery action on the exhausted panel: asks SkuyRouter to try the combined
-/// Cloudflare WARP + Proxy Pool exits again right now.
+/// Retry recovery action on the exhausted panel: asks SkuyRouter to rotate Cloudflare WARP
+/// again right now.
 fn retry_button(p: &Pal) -> El {
     let label = "Retry recovery";
     row()
@@ -558,7 +559,7 @@ pub(crate) fn panel(s: &App, p: &Pal) -> El {
     let (reset_at, detail) = match &s.kernel.slots.get(&FREE_LIMIT).state {
         State::Exhausted { reset_at, detail, .. } => (*reset_at, detail.clone()),
         State::Recovering { reset_at, .. } => {
-            (*reset_at, "Recovery is still running through Cloudflare WARP and the Proxy Pool.".to_owned())
+            (*reset_at, "Recovery is still running through Cloudflare WARP.".to_owned())
         }
         _ => (None, DETAIL_ALL_EXHAUSTED.to_owned()),
     };

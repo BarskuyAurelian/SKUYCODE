@@ -299,7 +299,7 @@ pub fn crash_notice(
 
 /// Shows `title` for [`DURATION`] s with a "Copy file" button that copies `path` to the OS
 /// clipboard when clicked.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "perf-monitor", not(target_arch = "wasm32")))]
 pub fn say_copy_file(s: &mut App, title: impl Into<String>, path: PathBuf) -> u64 {
     let (title, description) = noted(s, title.into(), String::new());
     let e = Entry {

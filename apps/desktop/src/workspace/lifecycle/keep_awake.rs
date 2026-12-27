@@ -37,7 +37,7 @@ mod imp {
     enum HoldState {
         #[default]
         Idle,
-        Held(KeepAwakeGuard),
+        Held { _guard: KeepAwakeGuard },
         /// Platform lacks a `KeepAwakeScope::System` backend; do not retry every poll.
         Unsupported,
     }
@@ -59,7 +59,7 @@ mod imp {
         match (state, event) {
             (HoldState::Unsupported, _) => HoldEffect::None,
             (HoldState::Idle, HoldEvent::Sync { active: true }) => HoldEffect::Acquire,
-            (HoldState::Held(_), HoldEvent::Sync { active: false } | HoldEvent::Close) => HoldEffect::Release,
+            (HoldState::Held { .. }, HoldEvent::Sync { active: false } | HoldEvent::Close) => HoldEffect::Release,
             _ => HoldEffect::None,
         }
     }
@@ -147,7 +147,7 @@ mod imp {
             if matches!(*state, HoldState::Unsupported) {
                 return false;
             }
-            if live && matches!(*state, HoldState::Held(_)) && !Tracked::untracked(&s.running).is_empty() {
+            if live && matches!(*state, HoldState::Held { .. }) && !Tracked::untracked(&s.running).is_empty() {
                 return false;
             }
         }
@@ -162,7 +162,7 @@ mod imp {
             HoldEffect::None => {}
             HoldEffect::Acquire => {
                 let next = match KeepAwakeGuard::system(REASON) {
-                    Ok(guard) => HoldState::Held(guard),
+                    Ok(guard) => HoldState::Held { _guard: guard },
                     Err(KeepAwakeError::Unsupported(_)) => HoldState::Unsupported,
                     Err(_) => HoldState::Idle,
                 };

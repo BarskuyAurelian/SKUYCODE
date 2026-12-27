@@ -162,7 +162,6 @@ pub mod spans {
         pub fn record_system_sample(&self, _name: &'static str, _dur: Duration) {}
     }
 
-    pub const POLL_BG_SERVERS: HostSpanId = HostSpanId;
     pub const POLL_INGEST_OTHER: HostSpanId = HostSpanId;
     pub const POLL_PLUGINS_EVENTS: HostSpanId = HostSpanId;
     pub const POLL_PLUGINS_VM: HostSpanId = HostSpanId;
@@ -180,16 +179,6 @@ pub mod spans {
     #[inline]
     pub fn bundled_plugin_label(_tier: Tier, _id: &str) -> &'static str {
         "plugin:external"
-    }
-
-    #[inline]
-    pub fn record_with_sample<R>(
-        _handle: &HostSpanHandle,
-        _id: HostSpanId,
-        _sample_name: Option<&'static str>,
-        f: impl FnOnce() -> R,
-    ) -> R {
-        f()
     }
 
     #[inline]

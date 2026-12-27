@@ -74,6 +74,7 @@ macro_rules! dep_kinds {
         }
 
         /// Static names of every `cx::Dep` variant, indexed by [`kind`].
+        #[cfg(feature = "perf-monitor")]
         const KIND_NAMES: &[&str] = &[$(stringify!($v)),+];
 
         /// The dep's variant index into [`KIND_NAMES`]. Exhaustive so a new `Dep` gets a name.
@@ -103,6 +104,7 @@ static SITE_LOCS: [OnceLock<&'static Location<'static>>; SITES] =
 static SITE_HITS: [AtomicU64; SITES] = [const { AtomicU64::new(0) }; SITES];
 static SITE_MISSES: [AtomicU64; SITES] = [const { AtomicU64::new(0) }; SITES];
 static DROPPED: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "perf-monitor")]
 static RESETS: AtomicU64 = AtomicU64::new(0);
 
 /// One `(site, kind)` aggregate. `key` is `0` while free, else `1 << 31 | site << 8 | kind`.
@@ -236,6 +238,7 @@ fn note_lookup(loc: &'static Location<'static>, hit: bool) {
 
 /// Zeroes every counter (perf panel `Clear`). Claimed sites and pairs stay claimed: they are
 /// static code locations, so the tables stay bounded.
+#[cfg(feature = "perf-monitor")]
 pub(crate) fn reset() {
     if !enabled() {
         return;
@@ -252,6 +255,7 @@ pub(crate) fn reset() {
     RESETS.fetch_add(1, Relaxed);
 }
 
+#[cfg(feature = "perf-monitor")]
 struct Row {
     site: &'static Location<'static>,
     kind: &'static str,
@@ -261,6 +265,7 @@ struct Row {
     max_ns: u64,
 }
 
+#[cfg(feature = "perf-monitor")]
 struct SiteRow {
     site: &'static Location<'static>,
     hits: u64,
@@ -268,6 +273,7 @@ struct SiteRow {
 }
 
 /// An owned copy of the collector, safe to write from the export thread.
+#[cfg(feature = "perf-monitor")]
 pub(crate) struct Report {
     rows: Vec<Row>,
     lookups: Vec<SiteRow>,
@@ -279,6 +285,7 @@ pub(crate) struct Report {
 }
 
 /// Mean cost of one `Instant::now()`, so a reader can subtract the probes' own clock reads.
+#[cfg(feature = "perf-monitor")]
 fn clock_read_ns() -> u64 {
     const N: u32 = 64;
     let t0 = Instant::now();
@@ -290,6 +297,7 @@ fn clock_read_ns() -> u64 {
 
 /// The collector's aggregates, or `None` when it is off. `plugin_renders` and
 /// `plugin_memo_hits` are the host's existing surface VM-render and memo-hit counters.
+#[cfg(feature = "perf-monitor")]
 pub(crate) fn report(plugin_renders: u64, plugin_memo_hits: u64) -> Option<Report> {
     if !enabled() {
         return None;
@@ -350,6 +358,7 @@ pub(crate) fn report(plugin_renders: u64, plugin_memo_hits: u64) -> Option<Repor
 }
 
 /// `path:line:col` of a compile-time call site, with `/` separators on every OS.
+#[cfg(feature = "perf-monitor")]
 fn site_label(loc: &Location<'_>) -> String {
     use std::fmt::Write as _;
     let mut s = String::with_capacity(loc.file().len() + 12);
@@ -360,6 +369,7 @@ fn site_label(loc: &Location<'_>) -> String {
     s
 }
 
+#[cfg(feature = "perf-monitor")]
 impl Report {
     /// Writes the `pluginDepStamps` JSON object. `selfNs` is exclusive time (it already excludes
     /// nested probes) and includes about two clock reads per call (`clockReadNs`).

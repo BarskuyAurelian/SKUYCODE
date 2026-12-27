@@ -15,7 +15,9 @@ use super::machine::{
     RetryWake, StagedState, build_spec, popup_card_view, step_floating,
 };
 
+#[cfg(feature = "perf-monitor")]
 const LIVE_POPUP_RUNTIME_ESTIMATE_BYTES: usize = 16 * 1024;
+#[cfg(feature = "perf-monitor")]
 const IDLE_POPUP_HOST_ESTIMATE_BYTES: usize = 512;
 
 /// Explicit latch guaranteeing `on_window_released` / `on_close` teardown cannot be lost if
@@ -154,7 +156,7 @@ impl PopupInner {
                     };
                     queue.extend(self.step(match outcome {
                         PopupOutcome::Native(handle) => FloatingEvent::OpenAccepted { attempt, popup_id: handle.id() },
-                        PopupOutcome::FallbackInWindow(reason) => FloatingEvent::OpenDeclined { attempt, reason },
+                        PopupOutcome::FallbackInWindow(_) => FloatingEvent::OpenDeclined { attempt },
                     }));
                 }
                 FloatingEffect::UpdateCard { popup_id, card } => {
@@ -207,8 +209,8 @@ impl PopupInner {
                     }
                     _ => Effects::none(),
                 },
-                PopupNotification::FallbackRequired { id, reason } => {
-                    self.step(FloatingEvent::SurfaceFallback { popup_id: id, reason })
+                PopupNotification::FallbackRequired { id, .. } => {
+                    self.step(FloatingEvent::SurfaceFallback { popup_id: id })
                 }
                 PopupNotification::Dismissed { id, reason } => {
                     self.step(FloatingEvent::HostDismissed { popup_id: id, reason })
@@ -255,6 +257,7 @@ impl PopupInner {
         self.parent = None;
     }
 
+    #[cfg(feature = "perf-monitor")]
     pub(super) fn estimated_bytes(&self) -> usize {
         let host_bytes = match &self.host {
             None => 0,

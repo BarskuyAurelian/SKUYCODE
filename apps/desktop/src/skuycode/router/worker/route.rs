@@ -1,26 +1,49 @@
 use super::*;
 
-/// Connects WARP and waits until it reports Connected. Retries the connect command once after a
-/// short pause because the daemon can briefly refuse it.
+/// How long a WARP connect command may take to report Connected before giving up.
+const WARP_CONNECT_WAIT: Duration = Duration::from_secs(12);
+const WARP_CONNECT_POLL_MS: u64 = 400;
+/// How long to wait for WARP's local proxy port to start listening after connecting.
+const WARP_LISTEN_WAIT: Duration = Duration::from_secs(8);
+const WARP_LISTEN_POLL_MS: u64 = 250;
+/// Short trace budget for one WARP route verification round (kept to 3-5 seconds so a dead
+/// tunnel reports back quickly).
+pub(crate) const WARP_VERIFY_BUDGET: Duration = Duration::from_secs(5);
+pub(crate) const WARP_VERIFY_EACH: Duration = Duration::from_millis(2_500);
+/// Pause before the single allowed WARP reconnect when a connected tunnel does not pass traffic.
+const WARP_RECONNECT_PAUSE_MS: u64 = 800;
+
+/// Waits until WARP reports Connected, polling the uncached status so the wait ends as soon as
+/// the daemon is up. Retries the connect command once after a short pause because the daemon can
+/// briefly refuse it; an already connected client returns immediately.
 pub(crate) fn connect_warp(cli: &Path) -> Result<(), String> {
+    if warp_connected_uncached(cli) {
+        return Ok(());
+    }
     let (ok, first_out) = warp(cli, &["connect"]);
     if !ok {
-        sleep_ms(3_000);
+        sleep_ms(WARP_CONNECT_POLL_MS * 2);
         let (retry_ok, retry_out) = warp(cli, &["connect"]);
         if !retry_ok {
             let out = if retry_out.trim().is_empty() { first_out } else { retry_out };
             return Err(format!("WARP refused to connect: {}", out.trim()));
         }
     }
-    for _ in 0..40 {
-        if warp_connected(cli) {
+    let deadline = Instant::now() + WARP_CONNECT_WAIT;
+    loop {
+        if warp_connected_uncached(cli) {
             return Ok(());
         }
-        sleep_ms(700);
+        if Instant::now() >= deadline {
+            break;
+        }
+        sleep_ms(WARP_CONNECT_POLL_MS);
     }
     Err("WARP did not reach the connected state.".into())
 }
 
+/// Makes sure WARP is registered, in local proxy mode on `port`, connected, and listening.
+/// Short-circuits as soon as the listener answers so a healthy tunnel costs no waiting.
 pub(crate) fn ensure_proxy(cli: &Path, port: u16) -> Result<(), String> {
     if !warp_registered(cli) {
         let now = rotation_guard::now_ms();
@@ -39,13 +62,45 @@ pub(crate) fn ensure_proxy(cli: &Path, port: u16) -> Result<(), String> {
     if !warp_connected(cli) {
         connect_warp(cli)?;
     }
-    for _ in 0..20 {
+    if super::proxy_listening(port) {
+        return Ok(());
+    }
+    let deadline = Instant::now() + WARP_LISTEN_WAIT;
+    loop {
         if super::proxy_listening(port) {
             return Ok(());
         }
-        sleep_ms(300);
+        if Instant::now() >= deadline {
+            break;
+        }
+        sleep_ms(WARP_LISTEN_POLL_MS);
     }
     Err(format!("WARP connected, but its local proxy is not listening on 127.0.0.1:{port}."))
+}
+
+/// One bounded WARP trace check through the local proxy, with at most one clean reconnect when
+/// WARP claims to be connected but traffic does not pass. Returns the port and final verdict.
+pub(crate) fn verify_warp_route(cli: &Path, port: u16) -> (Verdict, bool) {
+    let route = Route::Proxy(port);
+    let mut verdict = verify_route(route.clone(), WARP_VERIFY_BUDGET, WARP_VERIFY_EACH);
+    let mut reconnected = false;
+    if !verdict.route_ok() && warp_connected_uncached(cli) {
+        reconnected = true;
+        let _ = warp(cli, &["disconnect"]);
+        sleep_ms(WARP_RECONNECT_PAUSE_MS);
+        match ensure_proxy(cli, port) {
+            Ok(()) => {
+                verdict = verify_route(route, WARP_VERIFY_BUDGET, WARP_VERIFY_EACH);
+            }
+            Err(err) => {
+                verdict = Verdict {
+                    detail: err,
+                    ..verdict
+                };
+            }
+        }
+    }
+    (verdict, reconnected)
 }
 
 /// Requests a fresh registration, which Cloudflare WARP replaces in place with a single
@@ -77,16 +132,7 @@ pub(crate) fn restore_warp_route(cli: &Path, fallback_port: u16) -> Result<u16, 
         _ => fallback_port,
     };
     ensure_proxy(cli, port)?;
-    let route = Route::Proxy(port);
-    let mut verdict = verify_route(route.clone(), Duration::from_secs(12), Duration::from_secs(4));
-    if verdict.route_ok() {
-        return Ok(port);
-    }
-    // A connected WARP client with a stuck tunnel often recovers after one clean reconnect.
-    let _ = warp(cli, &["disconnect"]);
-    sleep_ms(1_200);
-    ensure_proxy(cli, port)?;
-    verdict = verify_route(route, Duration::from_secs(18), Duration::from_secs(4));
+    let (verdict, _reconnected) = verify_warp_route(cli, port);
     if verdict.route_ok() {
         return Ok(port);
     }

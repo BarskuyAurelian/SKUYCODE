@@ -1,7 +1,7 @@
-//! SkuyRouter: routes the bundled engine through Cloudflare WARP or a user-supplied
-//! HTTP(S)/SOCKS proxy (single URL or the verified Proxy Pool). An enabled route fails closed
-//! through a dead loopback sentinel rather than silently going direct, and is verified with a
-//! real Cloudflare trace before it is turned on.
+//! SkuyRouter: routes the bundled engine through Cloudflare WARP. Proxy support is backed up and
+//! disabled. An enabled route fails closed through a dead loopback sentinel rather than silently
+//! going direct, and is verified with a real Cloudflare trace plus a free-usage check before it
+//! is turned on.
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
@@ -25,7 +25,8 @@ const TRUSTED_ETHERNET: u8 = 1;
 #[cfg(not(target_arch = "wasm32"))]
 const TRUSTED_WIFI: u8 = 2;
 
-/// The two SkuyRouter backends.
+/// SkuyRouter backends. `Proxy` remains only for parsing legacy prefs: `load_prefs` backs up and
+/// clears Proxy settings, and `Backend::ALL` exposes Cloudflare WARP only.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Backend {
@@ -35,7 +36,8 @@ pub(crate) enum Backend {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Backend {
-    pub(crate) const ALL: [Backend; 2] = [Backend::Warp, Backend::Proxy];
+    /// Proxy is backed up and disabled; SkuyRouter exposes Cloudflare WARP only.
+    pub(crate) const ALL: [Backend; 1] = [Backend::Warp];
 
     pub(crate) fn key(self) -> &'static str {
         match self {
@@ -60,22 +62,21 @@ impl Backend {
     }
 }
 
-/// Persisted SkuyRouter preferences (`skuyrouter.json`). Proxy credentials never live here:
-/// `proxy` and the pool entry lists carry credential-free URLs, and credentials stay in the OS
-/// keyring via `worker::pool` helpers.
+/// Persisted SkuyRouter preferences (`skuyrouter.json`). Proxy fields are legacy compatibility
+/// only; `load_prefs` backs up and clears them. Proxy credentials never live here.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone)]
 pub(crate) struct Prefs {
     pub(crate) enabled: bool,
-    /// Free-usage recovery auto-rotation across the combined WARP + Proxy exit pool.
+    /// Free-usage recovery auto-rotation through fresh Cloudflare WARP registrations.
     pub(crate) auto: bool,
     /// WARP local proxy port.
     pub(crate) port: u16,
     pub(crate) trusted_restore: u8,
     pub(crate) backend: Backend,
-    /// Active proxy URL without credentials (single URL or selected pool exit).
+    /// Legacy Proxy URL without credentials; backed up and cleared by `load_prefs`.
     pub(crate) proxy: String,
-    /// Proxy Pool mode: `true` = Auto (fetch/refresh/replace), `false` = Manual (never overwritten).
+    /// Legacy Proxy Pool mode; backed up and cleared by `load_prefs`.
     pub(crate) pool_auto: bool,
     /// Manual proxy list (credential-free URLs), max 15.
     pub(crate) pool_manual: Vec<String>,
@@ -118,12 +119,64 @@ fn prefs_path() -> Option<PathBuf> {
     prefs_dir().map(|d| d.join("skuyrouter.json"))
 }
 
-/// Whether a Proxy Pool is configured for combined WARP + Proxy recovery: Auto public-list
-/// refresh, or at least one saved Manual entry. A single saved proxy URL alone does not give a
-/// rotation target, so it is not a Proxy Pool exit.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn proxy_pool_configured(prefs: &Prefs) -> bool {
-    prefs.pool_auto || !prefs.pool_manual.is_empty()
+fn proxy_backup_path() -> Option<PathBuf> {
+    prefs_dir().map(|d| d.join("skuyrouter-proxy-backup.json"))
+}
+
+/// Proxy support is disabled: SkuyRouter focuses on Cloudflare WARP only. Any previous proxy
+/// configuration is backed up once to `skuyrouter-proxy-backup.json` (credentials stay in the OS
+/// keyring and are never written to this file) and then cleared from the live prefs.
+#[cfg(not(target_arch = "wasm32"))]
+fn backup_and_disable_proxy(prefs: &mut Prefs) -> bool {
+    let had_proxy = prefs.backend == Backend::Proxy
+        || !prefs.proxy.trim().is_empty()
+        || !prefs.pool_manual.is_empty()
+        || !prefs.pool_cache.is_empty();
+    if had_proxy && let Some(path) = proxy_backup_path() {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let body = json!({
+            "backend": prefs.backend.key(),
+            "enabled": prefs.enabled,
+            "proxy": prefs.proxy,
+            "poolAuto": prefs.pool_auto,
+            "poolManual": prefs.pool_manual,
+            "poolCache": prefs.pool_cache,
+        });
+        let _ = std::fs::write(path, body.to_string());
+    }
+    let was_proxy_enabled = prefs.enabled && prefs.backend == Backend::Proxy;
+    let changed = had_proxy
+        || prefs.backend != Backend::Warp
+        || !prefs.proxy.is_empty()
+        || prefs.pool_auto
+        || !prefs.pool_manual.is_empty()
+        || !prefs.pool_cache.is_empty()
+        || was_proxy_enabled;
+    if was_proxy_enabled {
+        prefs.enabled = false;
+        if prefs.needs_attention.is_none() {
+            prefs.needs_attention = Some(
+                "Proxy routing was backed up and disabled. SkuyRouter now uses Cloudflare WARP only; turn routing on to connect through a fresh WARP exit."
+                    .into(),
+            );
+        }
+    }
+    prefs.backend = Backend::Warp;
+    prefs.proxy.clear();
+    prefs.pool_auto = false;
+    prefs.pool_manual.clear();
+    prefs.pool_cache.clear();
+    changed
+}
+
+/// Whether the in-app automatic recovery orchestrator has an exit source it can try: an
+/// installed Cloudflare WARP client that is not organization-managed.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn auto_source_available(_prefs: &Prefs) -> bool {
+    worker::warp_auto_allowed()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -199,7 +252,7 @@ fn migrate_legacy_prefs() -> Option<Prefs> {
             prefs.enabled = false;
             prefs.backend = Backend::Warp;
             prefs.needs_attention = Some(
-                "Routing was turned off because Tor and WireGuard were removed in SKUYCODE 1.9.0. Choose Cloudflare WARP or Proxy and connect again."
+                "Routing was turned off because Tor and WireGuard were removed in SKUYCODE 1.9.0. SkuyRouter now uses Cloudflare WARP only; connect WARP again."
                     .into(),
             );
         }
@@ -224,7 +277,7 @@ fn migrate_legacy_prefs() -> Option<Prefs> {
                 if prefs.enabled && prefs.backend == Backend::Proxy {
                     prefs.enabled = false;
                     prefs.needs_attention = Some(
-                        "The saved proxy address from the old config could not be read. Enter it again and connect."
+                        "The saved proxy address from the old config could not be read. Proxy support is disabled; SkuyRouter now uses Cloudflare WARP only."
                             .into(),
                     );
                 }
@@ -238,13 +291,18 @@ fn migrate_legacy_prefs() -> Option<Prefs> {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn load_prefs() -> Prefs {
-    if let Some(path) = prefs_path()
+    let mut prefs = if let Some(path) = prefs_path()
         && let Ok(text) = std::fs::read_to_string(path)
         && let Ok(value) = serde_json::from_str::<Value>(&text)
     {
-        return parse_prefs_value(&value);
+        parse_prefs_value(&value)
+    } else {
+        migrate_legacy_prefs().unwrap_or_default()
+    };
+    if backup_and_disable_proxy(&mut prefs) {
+        save_prefs(&prefs);
     }
-    migrate_legacy_prefs().unwrap_or_default()
+    prefs
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -294,77 +352,28 @@ pub(crate) fn enable_routing_pref(port: u16, trusted_mask: u8) {
     save_prefs(&prefs);
 }
 
-/// Turns SkuyRouter routing on for a verified Proxy exit after a reset success, persisting the
-/// selected Pool exit, refreshed Auto cache (when provided) and clearing any attention flag.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn enable_proxy_routing_pref(selected: Option<&str>, pool_cache: &[String]) {
-    let mut prefs = load_prefs();
-    prefs.enabled = true;
-    prefs.backend = Backend::Proxy;
-    if let Some(selected) = selected.map(str::trim).filter(|s| !s.is_empty()) {
-        prefs.proxy = selected.to_owned();
-    }
-    if !pool_cache.is_empty() {
-        prefs.pool_cache = pool_cache.iter().take(15).cloned().collect();
-    }
-    prefs.needs_attention = None;
-    save_prefs(&prefs);
-}
-
-/// Result of the combined WARP + Proxy Pool free-usage recovery shared by the in-app SkuyRouter
-/// and the Reset usage worker.
+/// Result of the Cloudflare WARP free-usage recovery shared by the in-app SkuyRouter and the
+/// Reset usage worker.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct RecoveryResult {
     pub(crate) ok: bool,
     pub(crate) summary: String,
-    /// Verified winning backend when `ok`.
-    pub(crate) backend: Option<Backend>,
-    /// Selected credential-free Proxy Pool exit when Proxy won.
-    pub(crate) proxy_selected: Option<String>,
-    /// Refreshed Auto Proxy Pool entries when Auto recovery ran.
-    pub(crate) proxy_cache: Vec<String>,
     /// WARP trusted-network toggles switched off for WARP.
     pub(crate) trusted_changed: u8,
 }
 
-/// Runs one combined recovery pass (prefs backend first, then the other backend; WARP
-/// registration skipped only while its cooldown is active; Proxy Pool exits still tried).
+/// Runs one Cloudflare WARP free-usage recovery pass; rotation is skipped while the shared
+/// registration cooldown is active.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn recover_free_usage(prefs: &Prefs, step: &dyn Fn(String)) -> RecoveryResult {
-    let pool = std::cell::RefCell::new(None::<worker::PoolReport>);
     let sink = |msg: Msg| match msg {
         Msg::Step(line) => step(line),
-        Msg::Pool(report) => {
-            let selected = report.selected.clone();
-            *pool.borrow_mut() = Some(*report);
-            if let Some(selected) = selected {
-                step(format!("Proxy Pool selected {selected}."));
-            }
-        }
         Msg::Done(_) => {}
     };
     let outcome = worker::job_rotate(prefs.clone(), &sink);
-    let pool = pool.into_inner();
-    let backend = if outcome.ok {
-        outcome.report.as_ref().and_then(|report| match report.backend.as_str() {
-            "warp" => Some(Backend::Warp),
-            "proxy" => Some(Backend::Proxy),
-            _ => None,
-        })
-    } else {
-        None
-    };
-    let proxy_selected = pool.as_ref().and_then(|report| report.selected.clone());
-    let proxy_cache = match (prefs.pool_auto, pool.as_ref()) {
-        (true, Some(report)) => report.working.iter().take(15).map(|item| item.bare.clone()).collect(),
-        _ => Vec::new(),
-    };
     RecoveryResult {
         ok: outcome.ok,
         summary: outcome.summary,
-        backend,
-        proxy_selected,
-        proxy_cache,
         trusted_changed: outcome.trusted_changed,
     }
 }
@@ -387,25 +396,9 @@ pub(crate) fn proxy_listening(port: u16) -> bool {
     TcpStream::connect_timeout(&addr, Duration::from_millis(250)).is_ok()
 }
 
-/// Whether `host:port` accepts a TCP connection (resolves hostnames; use from worker threads).
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn address_listening(host: &str, port: u16) -> bool {
-    use std::net::{TcpStream, ToSocketAddrs};
-    use std::time::Duration;
-    let host = host.trim();
-    if host.is_empty() {
-        return false;
-    }
-    let Ok(addrs) = (host, port).to_socket_addrs() else { return false };
-    for addr in addrs {
-        if TcpStream::connect_timeout(&addr, Duration::from_millis(400)).is_ok() {
-            return true;
-        }
-    }
-    false
-}
-
-/// Loopback bridge registry: at most one HTTP->SOCKS5 bridge for the active SOCKS proxy.
+/// Loopback bridge registry keyed per SOCKS upstream (host, port, credentials) so verification
+/// of several candidates, the active route and recovery never tear down each other's bridge.
+/// Entries are bounded and dead bridges are pruned on every lookup.
 #[cfg(not(target_arch = "wasm32"))]
 struct BridgeEntry {
     key: String,
@@ -413,7 +406,10 @@ struct BridgeEntry {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-static SOCKS_BRIDGE: std::sync::Mutex<Option<BridgeEntry>> = std::sync::Mutex::new(None);
+const BRIDGE_MAX: usize = 24;
+
+#[cfg(not(target_arch = "wasm32"))]
+static SOCKS_BRIDGES: std::sync::Mutex<Vec<BridgeEntry>> = std::sync::Mutex::new(Vec::new());
 
 #[cfg(not(target_arch = "wasm32"))]
 fn ensure_bridge(
@@ -423,19 +419,19 @@ fn ensure_bridge(
     username: Option<&str>,
     password: Option<&str>,
 ) -> Result<u16, String> {
-    let mut guard = SOCKS_BRIDGE
+    let mut guard = SOCKS_BRIDGES
         .lock()
         .map_err(|_| "The local router bridge is unavailable.".to_owned())?;
-    if let Some(entry) = guard.as_ref()
-        && entry.key == key
-        && entry.bridge.is_running()
-    {
+    guard.retain(|entry| entry.bridge.is_running());
+    if let Some(entry) = guard.iter().find(|entry| entry.key == key) {
         return Ok(entry.bridge.port());
     }
-    *guard = None;
     let bridge = skuycode_router::bridge::SocksBridge::start(host, port, username, password)?;
     let bridge_port = bridge.port();
-    *guard = Some(BridgeEntry { key: key.to_owned(), bridge });
+    if guard.len() >= BRIDGE_MAX {
+        guard.remove(0);
+    }
+    guard.push(BridgeEntry { key: key.to_owned(), bridge });
     Ok(bridge_port)
 }
 
@@ -455,16 +451,14 @@ pub(crate) fn ensure_socks_proxy_bridge(spec: &ProxySpec) -> Result<u16, String>
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn stop_bridges() {
-    if let Ok(mut guard) = SOCKS_BRIDGE.lock() {
-        *guard = None;
+    if let Ok(mut guard) = SOCKS_BRIDGES.lock() {
+        guard.clear();
     }
 }
 
 /// Shared WARP / route / identity helpers used by the usage guard, UI and reset worker.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use worker::{
-    Route, active_proxy_url, purge_free_identity, resolve_cli, warp_managed,
-};
+pub(crate) use worker::{Route, resolve_cli, warp_managed};
 
 /// `NO_PROXY`/`no_proxy` entries that keep loopback direct while dropping any `*` wildcard, which
 /// would otherwise make the bundled engine bypass the proxy entirely.
@@ -553,31 +547,11 @@ pub fn apply_env(env: &mut BTreeMap<String, String>) {
         fail_closed_env(env);
         return;
     }
-    match prefs.backend {
-        Backend::Warp => {
-            if proxy_listening(prefs.port) {
-                set_proxy_env(env, format!("http://127.0.0.1:{}", prefs.port));
-            } else {
-                fail_closed_env(env);
-            }
-        }
-        Backend::Proxy => {
-            let raw = worker::pool::active_proxy_url(&prefs.proxy);
-            match ProxySpec::parse(&raw) {
-                Ok(spec) if spec.is_http() => {
-                    if address_listening(&spec.host, spec.port) {
-                        set_proxy_env(env, spec.url());
-                    } else {
-                        fail_closed_env(env);
-                    }
-                }
-                Ok(spec) if spec.is_socks() => match ensure_socks_proxy_bridge(&spec) {
-                    Ok(port) => set_proxy_env(env, format!("http://127.0.0.1:{port}")),
-                    Err(_) => fail_closed_env(env),
-                },
-                _ => fail_closed_env(env),
-            }
-        }
+    // Cloudflare WARP only; any stored Proxy backend is backed up and disabled by `load_prefs`.
+    if proxy_listening(prefs.port) {
+        set_proxy_env(env, format!("http://127.0.0.1:{}", prefs.port));
+    } else {
+        fail_closed_env(env);
     }
 }
 
@@ -603,12 +577,13 @@ struct Report {
     warp: String,
     /// Why the route check failed or what it saw, shown under the status in the SkuyRouter dialog.
     detail: String,
+    /// Legacy Proxy backend only; disabled and unreachable from the WARP-only UI and recovery.
+    proxy_bare: String,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 enum Msg {
     Step(String),
-    Pool(Box<worker::PoolReport>),
     Done(Box<Outcome>),
 }
 
@@ -628,12 +603,12 @@ struct Outcome {
 #[derive(Clone, PartialEq, Eq)]
 enum Job {
     Status,
-    Rotate { auto: bool },
+    /// Cloudflare WARP recovery rotation. `auto` allows automatic continuation/retry; `manual`
+    /// marks an explicit Retry recovery from the free-limit panel (failures surface immediately).
+    Rotate { auto: bool, manual: bool },
     Install,
     Repair,
     Enable,
-    PoolVerify { text: String },
-    PoolFetch,
     Deactivate { restore_trusted: u8 },
 }
 

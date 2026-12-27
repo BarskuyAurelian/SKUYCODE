@@ -45,6 +45,7 @@ pub(crate) struct SessionCache {
     last_branch_sync: Option<BranchSyncMark>,
 }
 
+#[cfg(feature = "perf-monitor")]
 fn nav_projects_bytes(list: Option<&[NavProject]>) -> usize {
     list.map_or(0, |list| {
         list.iter().fold(
@@ -57,6 +58,7 @@ fn nav_projects_bytes(list: Option<&[NavProject]>) -> usize {
 impl SessionCache {
     /// Approximate owned heap bytes retained by this window's navigation session/project cache
     /// (excluding shared `ServerKey` `Arc<str>` backing bytes owned by the server registry).
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn estimated_bytes(&self, seen_bytes: &mut std::collections::HashSet<usize>) -> usize {
         let mut total = nav_projects_bytes(self.all_projects.as_deref())
             .saturating_add(self.all_projects_key.capacity().saturating_mul(std::mem::size_of::<(ServerKey, ProjectStamp)>()))

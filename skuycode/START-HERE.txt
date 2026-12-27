@@ -31,9 +31,8 @@ Bundled defaults
 
 On Linux: use the .deb, .rpm, AppImage or Arch package from the GitHub
 release, or extract SKUYCODE-1.9.0-linux-x64.tar.zst under ~/.local and
-run ~/.local/bin/skuycode. SkuyRouter uses warp-cli / warp-svc and pkexec
-or sudo for Cloudflare WARP; Proxy Pool needs no system tools because its
-HTTP(S)/SOCKS5 bridge runs inside SKUYCODE. On Linux preferences live in
+run ~/.local/bin/skuycode. SkuyRouter uses Cloudflare WARP through
+warp-cli / warp-svc and pkexec or sudo. On Linux preferences live in
 ~/.local/share/skuycode/. See README.md for the full Linux build steps.
 Linux packages ship no bundled browser engine, so the browser pane is not
 available there.
@@ -127,75 +126,74 @@ Browser and connections
 
 Reset usage
   When free usage runs out, SKUYCODE does not replace the message box while
-  a recovery exit remains. The guard keeps your composer and draft mounted
-  while SkuyRouter tries the combined Cloudflare WARP + Proxy Pool exits,
-  verifying with the bundled CLI on a throwaway profile that free usage
-  actually works on the default free models. Only when every tried exit
-  fails does an honest panel replace the composer with the reset time and
+  Auto-recover can still recover. The guard keeps your composer and draft
+  mounted while SkuyRouter uses Cloudflare WARP only, verifying with the
+  bundled CLI on a throwaway profile that free usage actually works on the
+  default free models. If the current WARP exit is limited, SkuyRouter
+  registers a fresh WARP exit and verifies it again. Failed enable or
+  rotation attempts turn routing off and return the engine to direct
+  instead of leaving it on a limited exit. Only when recovery cannot
+  continue does an honest panel replace the composer with the reset time and
   Retry recovery / Reset usage / Connect actions. Reset usage closes and
   reopens SKUYCODE under a console running its built-in reset worker. The
-  worker stops the bundled engine, checks the current exit, then runs the
-  same combined WARP + Proxy Pool recovery. Each exit is confirmed with two
-  successful CLI checks out of three before it counts. The saved free-tier
-  sign-in is cleared only after free usage is verified working; other
-  providers stay signed in and a backup is kept under
-  %APPDATA%\skuycode\backups\. SKUYCODE always reopens afterwards and sends
-  "continue" in the same chat. If the reset fails, the saved sign-in and
-  recovery panel stay, and SKUYCODE still reopens. Proxy Pool recovery keeps
-  working while Cloudflare WARP registration is in its 45-minute cooldown.
-  Reset usage offers to install Cloudflare WARP when missing. If WARP is in
-  local proxy mode on port 40000, SKUYCODE reopens using that local proxy and
-  keeps the engine routed through it. On Ethernet or home Wi-Fi, WARP's
-  Trusted Networks setting can turn WARP off by itself; SKUYCODE switches
-  that off while routing or resetting and restores it when Routing is turned
-  off. Finish sending before resetting: the app closes first.
+  worker stops the bundled engine, checks the current WARP exit, then runs
+  the same WARP-only recovery. Each exit is confirmed with two successful
+  CLI checks out of three before it counts. The saved free-tier sign-in is
+  cleared only after free usage is verified working; other providers stay
+  signed in and a backup is kept under %APPDATA%\skuycode\backups\.
+  SKUYCODE always reopens afterwards and sends "continue" in the same chat.
+  If the reset fails, the saved sign-in and recovery panel stay, and
+  SKUYCODE still reopens. If Cloudflare refuses a new WARP registration,
+  registration pauses for 45 minutes before trying again. Reset usage offers
+  to install Cloudflare WARP when missing. If WARP is in local proxy mode on
+  port 40000, SKUYCODE reopens using that local proxy and keeps the engine
+  routed through it. On Ethernet or home Wi-Fi, WARP's Trusted Networks
+  setting can turn WARP off by itself; SKUYCODE switches that off while
+  routing or resetting and restores it when Routing is turned off. Finish
+  sending before resetting: the app closes first.
 
 SkuyRouter (optional)
   The sidebar footer's SkuyRouter button (or the compact SkuyRouter button
   in the titlebar when the sidebar is hidden) routes this app's AI requests
-  through one verified exit. The dialog has exactly two tabs:
+  through one verified exit. SkuyRouter uses Cloudflare WARP only.
 
-  Cloudflare WARP (default) uses WARP's local proxy on 127.0.0.1:40000. The
-  rest of the PC is unaffected. Routing only turns on after SKUYCODE confirms
-  traffic really passes through WARP (warp=on). If WARP says Connected but
-  the route does not answer, SKUYCODE shows the concrete reason and offers
-  Repair WARP / Reconnect. If WARP is missing, Install Cloudflare WARP
-  downloads the official installer inside SKUYCODE, verifies Cloudflare's
-  signature, and installs it after the Windows admin prompt. Declining
-  changes nothing.
+  Cloudflare WARP uses WARP's local proxy on 127.0.0.1:40000. The rest of
+  the PC is unaffected. Routing only turns on after SKUYCODE confirms traffic
+  really passes through WARP (warp=on) and checks that free usage works on
+  the current exit. If WARP says Connected but the route does not answer,
+  SKUYCODE shows the concrete reason and offers Repair WARP / Reconnect. If
+  WARP is missing, Install Cloudflare WARP uses a local .msi or folder when
+  available (SKUYCODE_WARP_MSI / SKUYCODE_WARP_INSTALLER or a warp-installer
+  folder under %APPDATA%\skuycode or %LOCALAPPDATA%\skuycode); otherwise it
+  downloads the official installer with progress and retries, verifies
+  Cloudflare's signature, and installs it after the Windows admin prompt.
+  Declining changes nothing.
 
-  Proxy uses your own HTTP(S) or SOCKS5 proxy through a local loopback bridge
-  inside SKUYCODE. Switch between Manual list and Auto pool. In Manual list,
-  paste one or more proxies (trailing "/" is normalized; a missing port
-  defaults to 80 for http, 443 for https and 1080 for socks5); duplicates
-  are removed, up to 15 entries are kept, every entry is verified, and the
-  fastest working one is selected. In Auto pool, SKUYCODE fetches free
-  public proxy lists, filters out private/loopback/reserved addresses, DNS-
-  resolves and verifies candidates with a latency limit, and automatically
-  refreshes dead or exhausted exits. Manual lists are never overwritten.
-  Proxy credentials stay in the OS keyring, are shown masked in the dialog
-  and redacted in diagnostics/logs. Any complete Cloudflare trace through
-  the proxy counts as working; the dialog honestly reports when fewer than
-  three exits work.
+  Proxy support is disabled. Existing Proxy preferences are backed up to
+  %APPDATA%\skuycode\skuyrouter-proxy-backup.json and removed from the live
+  configuration; the Proxy tab is no longer shown and recovery never uses
+  it. If routing was on through Proxy, it is turned off and marked for
+  attention instead of being silently rerouted.
 
   Turning Routing on or off restarts the local engine so new requests use
-  the new route. Rotate IP is available for WARP and Proxy switches to the
-  next working exit. With Auto-rotate on, SKUYCODE rotates automatically
-  when the free-tier limit is hit and tries Cloudflare WARP and the Proxy
-  Pool together in one recovery pool. Cloudflare WARP registration pauses
-  for 45 minutes when Cloudflare refuses a new registration, while Proxy
-  Pool exits keep being tried. A successful rotation clears the saved
-  free-tier limit and restarts the engine. Only the saved free sign-in is
-  cleared (other providers stay signed in; a backup is kept under
-  %APPDATA%\skuycode\backups\). Each WARP rotation tries up to three fresh
-  registrations; failed automatic attempts retry with growing backoff (up
-  to 10 minutes), and relapses after a rotation slow down the same way.
-  Organization-managed WARP registrations are never rotated.
+  the new route. Rotate IP registers a fresh Cloudflare WARP exit and checks
+  it before reporting success. With Auto-recover on, SKUYCODE rotates WARP
+  automatically when the free-tier limit is hit. A successful rotation
+  clears the saved free-tier limit and restarts the engine. Only the saved
+  free sign-in is cleared (other providers stay signed in; a backup is kept
+  under %APPDATA%\skuycode\backups\). Each WARP rotation tries up to three
+  fresh registrations; failed automatic attempts retry with growing backoff
+  (up to 10 minutes), and relapses after a rotation slow down the same way.
+  Organization-managed WARP registrations are never rotated. If enabling or
+  rotating WARP cannot confirm a working free-usage exit, routing is turned
+  off, Trusted Networks toggles are restored, and the engine returns to the
+  direct connection. If Cloudflare refuses a new registration, new
+  registrations pause for 45 minutes before trying again.
 
   While Routing is on, SKUYCODE watches the active route and again after
   every router job. If it stops, the sidebar and titlebar show the route
   needs attention (with a warning dot), the dialog explains why and offers
-  Repair / Reconnect, and a new engine start fails closed to
+  Repair WARP / Reconnect, and a new engine start fails closed to
   127.0.0.1:9 instead of silently going direct. If WARP is set to turn off
   on Ethernet or Wi-Fi networks (Trusted Networks), SKUYCODE switches those
   settings off while WARP routing is on and restores them when you turn
@@ -206,32 +204,27 @@ SkuyRouter (optional)
   silently carried over to a direct connection.
 
 New in 1.9.0
-  SkuyRouter replaces the old Egress router and supports exactly two
-  backends: Cloudflare WARP and Proxy. Tor and WireGuard were removed from
-  the UI, configuration, workers, helper crate and environment handling.
-  The helper crate is now crates/skuycode-router, preferences live in
-  skuyrouter.json (legacy egress.json is migrated once), and the proxy
-  environment markers are SKUYCODE_ROUTER_PROXY (legacy SKUYCODE_PROXY is
-  still stripped for compatibility).
+  SkuyRouter replaces the old Egress router and uses Cloudflare WARP only:
+  one verified exit on 127.0.0.1:40000. Tor, WireGuard and Proxy Pool are
+  removed from the active UI and recovery paths. Legacy Proxy preferences
+  are backed up to skuyrouter-proxy-backup.json and disabled. Preferences
+  live in skuyrouter.json (legacy egress.json is migrated once).
 
-  Combined free-usage recovery: when the free limit hits, the guard enters
-  Recovering and keeps the composer and draft mounted while SkuyRouter tries
-  Cloudflare WARP and the Proxy Pool through one combined exit pool. Only
-  after every tried exit fails does the exhausted panel replace the composer
-  with the reset time and Retry recovery / Reset usage / Connect actions.
-  Reset usage and automatic recovery share the same combined path. Failed
-  exits never clear your saved sign-in; only verified working free usage
-  clears the saved free-tier credential after making a backup, keeping other
-  providers signed in. The strict probe verifies every default free model
-  and caches results per route and UTC day. Cloudflare WARP registration
-  failures pause only WARP registration for 45 minutes, while Proxy Pool
-  rotation and recovery continue.
-
-  Proxy Pool: paste a Manual list (up to 15 verified proxies, fastest working
-  one selected) or use Auto pool, which fetches public lists, rejects local
-  and private addresses, verifies candidates and refreshes dead exits
-  automatically without overwriting manual lists. Manual proxy credentials
-  are stored in the OS keyring, never in JSON or logs.
+  Verified routing and recovery: before routing turns on, SKUYCODE checks
+  both the real Cloudflare trace and free usage on the current WARP exit. A
+  limited exit is replaced by a fresh WARP registration that is verified
+  again. When the free limit hits, the guard enters Recovering and keeps the
+  composer and draft mounted while Auto-recover rotates WARP through a
+  bounded per-hold budget. Failed enable or rotate attempts turn routing off
+  and return the engine to direct instead of leaving it on a limited exit.
+  Only after recovery cannot continue does the exhausted panel replace the
+  composer with the reset time and Retry recovery / Reset usage / Connect
+  actions. Reset usage and automatic recovery share the same WARP-only path.
+  Failed exits never clear your saved sign-in; only verified working free
+  usage clears the saved free-tier credential after making a backup, keeping
+  other providers signed in. The strict probe verifies every default free
+  model and caches results per route and UTC day. Cloudflare WARP
+  registration failures pause new registrations for 45 minutes.
 
   SkuyRouter explicit state machine: Off / Checking / Enabling / On
   (verified) / Needs attention / Disabling. Routing fails closed to
@@ -288,12 +281,11 @@ New in 0.8.0
   Linux support: SKUYCODE now runs its SkuyRouter and Reset usage worker
   natively on Linux. WARP uses warp-cli and warp-svc (Repair WARP restarts
   the service through systemd/service), port owners are found with ss/lsof
-  and /proc, and elevated steps use pkexec or sudo. Proxy Pool needs no
-  system tools because its HTTP(S)/SOCKS5 bridge runs inside SKUYCODE.
-  SkuyRouter preferences are stored in ~/.local/share/skuycode/skuyrouter.json.
-  The rotation safeguards are the same on both Windows and Linux. Build and
-  packages: see README.md (Build on Linux / Arch); Arch users can run
-  makepkg -si in packaging/arch.
+  and /proc, and elevated steps use pkexec or sudo. SkuyRouter preferences
+  are stored in ~/.local/share/skuycode/skuyrouter.json. The rotation
+  safeguards are the same on both Windows and Linux. Build and packages:
+  see README.md (Build on Linux / Arch); Arch users can run makepkg -si in
+  packaging/arch.
 
 New in 0.7.2
   IP rotation now only succeeds when free usage is verified working on the
@@ -305,9 +297,8 @@ New in 0.7.2
 
   Cloudflare registration limited? When Cloudflare refuses a new
   registration, WARP registration pauses for 45 minutes and shows
-  "Rotate IP - paused until HH:MM"; Proxy Pool exits keep rotating without
-  pausing. A fresh registration replaces the old one in place, so a refusal
-  never leaves WARP unregistered.
+  "Rotate IP - paused until HH:MM". A fresh registration replaces the old
+  one in place, so a refusal never leaves WARP unregistered.
 
   WARP Connected is no longer treated as healthy. The dialog shows the
   Service state separately from Tunnel health. Tunnel: OK means proxy mode
@@ -325,9 +316,9 @@ New in 0.7.2
 
   The running version is shown in the SkuyRouter dialog footer with a warning
   when you are running a copy other than the default install. Copy diagnostics
-  copies version, backend, redacted proxy, WARP service/tunnel health,
-  cooldown and recent steps (no passwords). Check updates opens the GitHub
-  releases page.
+  copies version, backend, WARP service/tunnel health, cooldown, usage probe
+  cache summary and recent steps (no passwords). Check updates opens the
+  GitHub releases page.
 
 New in 0.7.1
   Free usage limit is now fully automatic. When the limit hits, SKUYCODE resets
@@ -340,13 +331,12 @@ New in 0.7.1
   after a verified success so they can never restart-loop.
 
 New in 0.7.0
-  SkuyRouter routes through Cloudflare WARP (default) or its Proxy backend,
-  with every exit verified with a real Cloudflare trace before Routing turns
-  on. The dialog has backend tabs and configuration fields. Reset usage stops
-  only SKUYCODE's own engine now (other OpenCode apps keep running), and
-  reset/rotate works per backend. New dependency-free crate
-  crates/skuycode-router provides proxy URL parsing/redaction and the loopback
-  SOCKS5 bridge.
+  SkuyRouter routes through Cloudflare WARP, with every exit verified with a
+  real Cloudflare trace before Routing turns on. The dialog shows the route
+  state and configuration fields. Reset usage stops only SKUYCODE's own
+  engine now (other OpenCode apps keep running). The dependency-free crate
+  crates/skuycode-router provides loopback routing and URL parsing/redaction
+  helpers.
 
 New in 0.6.2
   Fixes the flickering and busy reconnect loop that could appear when
@@ -360,9 +350,9 @@ New in 0.6.1
   Trusted Networks auto-off (Ethernet/Wi-Fi) while routing or rotating
   and restores it when Routing is turned off. Reset usage now keeps the
   engine on the fresh WARP proxy address after a successful reset instead
-  of falling back to the home IP. Proxy environment handling ignores
-  ALL_PROXY and removes NO_PROXY=* wildcards while routing, and WARP
-  connect waits longer on slow home connections.
+  of falling back to the home IP. Environment handling ignores ALL_PROXY and
+  removes NO_PROXY=* wildcards while routing, and WARP connect waits longer
+  on slow home connections.
 
 New in 0.6.0
   Reset usage now runs a built-in worker in SKUYCODE.exe instead of a

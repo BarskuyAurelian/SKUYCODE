@@ -8,8 +8,7 @@ use serde_json::Value;
 
 use super::{
     Backend, Job, Msg, Outcome, Prefs, ProxySpec, Report, TRUSTED_ETHERNET, TRUSTED_WIFI,
-    ensure_socks_proxy_bridge, prefs_path, proxy_listening, proxy_pool_configured, stop_bridges,
-    trusted_mask_label,
+    ensure_socks_proxy_bridge, prefs_path, proxy_listening, stop_bridges, trusted_mask_label,
 };
 use crate::rotation_guard;
 use crate::usage::probe::{self as usage_probe, Usage};
@@ -19,8 +18,6 @@ const GA_URL: &str = "https://downloads.cloudflareclient.com/v1/download/windows
 #[cfg(windows)]
 const MSI_NAME: &str = "skuycode-cloudflare-warp.msi";
 const TRACE_URL: &str = "https://www.cloudflare.com/cdn-cgi/trace";
-/// Longest single transport may take during one route probe round.
-const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -28,16 +25,25 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub(crate) const WARP_TUNNEL_GUIDANCE: &str = "WARP can report Connected while its tunnel is stuck (HTTP 502) or its local proxy port is taken by another program. Repair WARP restarts the Cloudflare WARP service, reapplies Proxy mode, reconnects and verifies a real WARP trace. If it still fails, toggle WARP off and on, check your firewall or VPN, or switch networks (for example a phone hotspot).";
 
 pub(super) fn run_job(job: Job, prefs: Prefs, step: &dyn Fn(Msg)) -> Outcome {
-    match job {
-        Job::Status => job_status(prefs, step),
-        Job::Rotate { .. } => job_rotate(prefs, step),
-        Job::Install => job_install(prefs, step),
-        Job::Repair => job_repair(prefs, step),
-        Job::Enable => job_enable(prefs, step),
-        Job::PoolVerify { text } => job_pool_verify(&prefs, &text, step),
-        Job::PoolFetch => job_pool_fetch(&prefs, step),
-        Job::Deactivate { restore_trusted } => job_deactivate(&prefs, step, restore_trusted),
+    let outcome = match &job {
+        Job::Status => job_status(prefs.clone(), step),
+        Job::Rotate { .. } => job_rotate(prefs.clone(), step),
+        Job::Install => job_install(prefs.clone(), step),
+        Job::Repair => job_repair(prefs.clone(), step),
+        Job::Enable => job_enable(prefs.clone(), step),
+        Job::Deactivate { restore_trusted } => job_deactivate(&prefs, step, *restore_trusted),
+    };
+    // Keep the cached "WARP installed and not managed" answer fresh after any job that may have
+    // installed, registered or repaired Cloudflare WARP (never on the UI thread).
+    let touches_warp = match &job {
+        Job::Install | Job::Rotate { .. } | Job::Status => true,
+        Job::Enable | Job::Repair => prefs.backend == Backend::Warp,
+        _ => false,
+    };
+    if touches_warp {
+        refresh_warp_auto();
     }
+    outcome
 }
 
 fn fail_outcome(summary: impl Into<String>, report: Option<Report>) -> Outcome {
@@ -132,7 +138,6 @@ mod warp;
 
 pub(crate) use backends::*;
 pub(crate) use jobs::*;
-pub(crate) use pool::*;
 pub(crate) use probe::*;
 pub(crate) use route::*;
 pub(crate) use tunnels::*;

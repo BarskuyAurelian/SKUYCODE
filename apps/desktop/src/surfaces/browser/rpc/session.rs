@@ -33,11 +33,13 @@ mod refs;
 mod tabs;
 pub(crate) use captures::trim_cold_captures;
 pub(super) use captures::{
-    MAX_GLOBAL_IDLE_CAPTURE_BYTES, PreservedSessionCaptures, captures_estimated_bytes,
+    MAX_GLOBAL_IDLE_CAPTURE_BYTES, PreservedSessionCaptures,
     drop_server_from_preserved, drop_tab_from_preserved, has_stale_preserved, is_idle_evictable,
     offload_all_preserved, offload_files, offload_preserved, payload_bytes, prune_idle_captures,
     prune_preserved, stash_preserved,
 };
+#[cfg(feature = "perf-monitor")]
+pub(super) use captures::captures_estimated_bytes;
 pub(super) use outbound::outbound_results_version;
 use outbound::{OutboundMsg, OutboundWorker};
 pub(super) use refs::TabRefs;

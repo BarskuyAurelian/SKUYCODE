@@ -139,7 +139,7 @@ cat > "$root/usr/$desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
 Name=SKUYCODE
-Comment=AI coding agent desktop client with SkuyRouter WARP and Proxy routing
+Comment=AI coding agent desktop client with Cloudflare WARP-only SkuyRouter routing
 Exec=/usr/bin/skuycode %u
 Icon=skuycode
 StartupWMClass=opencode-rune
@@ -267,9 +267,8 @@ Recommends: xdg-utils
 Suggests: cloudflare-warp, polkit
 Description: SKUYCODE desktop client
  SKUYCODE is an independent MIT-licensed desktop client for OpenCode with
- SkuyRouter (Cloudflare WARP and Proxy Pool routing with combined free-usage
- recovery), usage reset and /jailbreak prompts written to AGENTS.md for the
- active model.
+ SkuyRouter (Cloudflare WARP-only routing with verified free-usage recovery),
+ usage reset and /jailbreak prompts written to AGENTS.md for the active model.
 EOF
 chmod 0644 "$root/DEBIAN/control"
 dpkg-deb -Zxz --root-owner-group --build "$root" "$stem.deb" >/dev/null
@@ -312,9 +311,8 @@ Suggests: cloudflare-warp, polkit
 
 %description
 SKUYCODE is an independent MIT-licensed desktop client for OpenCode with
-SkuyRouter (Cloudflare WARP and Proxy Pool routing with combined free-usage
-recovery), usage reset and /jailbreak prompts written to AGENTS.md for the
-active model.
+SkuyRouter (Cloudflare WARP-only routing with verified free-usage recovery),
+usage reset and /jailbreak prompts written to AGENTS.md for the active model.
 
 %install
 mkdir -p "%{buildroot}"

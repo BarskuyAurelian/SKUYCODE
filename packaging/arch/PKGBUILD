@@ -16,7 +16,7 @@
 pkgname=skuycode
 pkgver=1.9.0
 pkgrel=1
-pkgdesc='Desktop client for OpenCode with SkuyRouter WARP/Proxy routing, usage reset and /jailbreak profiles'
+pkgdesc='Desktop client for OpenCode with Cloudflare WARP-only SkuyRouter routing, usage reset and /jailbreak profiles'
 arch=('x86_64')
 url='https://github.com/BarskuyAurelian/SKUYCODE'
 license=('MIT')
@@ -31,7 +31,7 @@ depends=(
   'desktop-file-utils'
 )
 optdepends=(
-  'cloudflare-warp-bin: Cloudflare WARP backend for SkuyRouter'
+  'cloudflare-warp-bin: Cloudflare WARP runtime for SkuyRouter'
   'polkit: pkexec prompts to restart warp-svc and repair WARP'
   'xdg-utils: open sign-in links in the default browser'
 )
@@ -39,9 +39,8 @@ provides=('skuycode')
 conflicts=('skuycode-bin' 'skuycode-git')
 options=('!strip' '!debug')
 source=("skuycode-${pkgver}.tar.zst::${url}/releases/download/v${pkgver}/SKUYCODE-${pkgver}-linux-x64.tar.zst")
-# SKIP until the v1.9.0 release is published: replace with the SHA-256 of
-# SKUYCODE-1.9.0-linux-x64.tar.zst from SHA256SUMS on the v1.9.0 release.
-sha256sums=('SKIP')
+# SHA-256 of SKUYCODE-1.9.0-linux-x64.tar.zst from SHA256SUMS on the v1.9.0 release.
+sha256sums=('4a5c96fcb272716ddecc7b6cea7737182387cbaf4842cc9157e7347463aa8a26')
 
 package() {
   # The release tarball holds `bin/` and `share/` at its root (an XDG prefix for ~/.local, or the

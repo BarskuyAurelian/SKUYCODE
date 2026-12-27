@@ -1,11 +1,11 @@
 //! Reset usage worker (`--usage-reset-worker <config>`) for Windows and Linux.
 //!
 //! Runs in its own console/session before the desktop runtime starts: waits for the app to close,
-//! stops the bundled background engine, checks free usage on the current exit with the bundled CLI
-//! on an isolated profile, then runs SkuyRouter's shared combined Cloudflare WARP + Proxy Pool
-//! recovery (skipping WARP registration only during its cooldown), clears only the saved
-//! free-tier sign-in after verified success, persists the winning route prefs, then relaunches
-//! SKUYCODE and writes `usage-reset-result.json` next to the app database.
+//! stops the bundled background engine, runs SkuyRouter's shared Cloudflare WARP-only free-usage
+//! recovery (verifying free usage with the bundled CLI on an isolated profile and rotating WARP
+//! until an exit works, skipping registration only during its cooldown), clears only the saved
+//! free-tier sign-in after verified success, persists the winning WARP route prefs, then
+//! relaunches SKUYCODE and writes `usage-reset-result.json` next to the app database.
 
 use std::ffi::OsStr;
 #[cfg(windows)]
@@ -32,8 +32,8 @@ use windows_sys::Win32::System::Console::{
 #[cfg(windows)]
 use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
 
-use crate::usage::probe::{self as usage_probe, Usage};
-use crate::skuycode::router::{self as skuycode_router, Route};
+use crate::usage::probe as usage_probe;
+use crate::skuycode::router as skuycode_router;
 
 mod flow;
 use flow::{relaunch, reset};
@@ -252,7 +252,7 @@ fn banner(con: &mut Console) {
     con.line_col("  W A Z I   C O D E", ATTR_CYAN);
     con.line_col("  Reset usage", ATTR_NORMAL);
     con.blank();
-    con.info("  Trying Cloudflare WARP and verified Proxy Pool exits, then checking whether free usage is available again.");
+    con.info("  Rotating Cloudflare WARP to a fresh address and checking whether free usage is available again.");
     con.blank();
 }
 
@@ -324,11 +324,6 @@ enum ResetWinner {
     /// Verified Cloudflare WARP exit on its local proxy port; `trusted_changed` records the
     /// trusted-network toggles switched off for the reset.
     Warp { port: u16, trusted_changed: u8 },
-    /// Verified Proxy exit (or still-working current proxy when `selected` is `None`).
-    Proxy {
-        selected: Option<String>,
-        pool_cache: Vec<String>,
-    },
 }
 
 struct ResetOutcome {
@@ -380,10 +375,6 @@ fn run(con: &mut Console, config_path: &Path) -> i32 {
             skuycode_router::enable_routing_pref(*port, *trusted_changed);
             Some(*port)
         }
-        Some(ResetWinner::Proxy { selected, pool_cache }) => {
-            skuycode_router::enable_proxy_routing_pref(selected.as_deref(), pool_cache);
-            None
-        }
         None => None,
     };
     con.blank();
@@ -392,7 +383,7 @@ fn run(con: &mut Console, config_path: &Path) -> i32 {
         if let Some(port) = proxy_port {
             con.step(format!("engine routing is on for the new Cloudflare WARP address (127.0.0.1:{port})."));
         } else {
-            con.step("engine routing is on for the verified Proxy exit.");
+            con.step("engine routing is on for the verified Cloudflare WARP address.");
         }
     } else {
         con.bad(&message);
