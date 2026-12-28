@@ -102,11 +102,15 @@ Browser and connections
   with Providers, Custom MCP and Activity sections. No local browser
   setup page is opened; only provider OAuth sign-in uses your default
   browser. GitHub uses the official GitHub CLI or a personal access
-  token. For Gmail, Calendar or Drive, create a Google Desktop OAuth
-  client in your own Google Cloud project, enable the APIs you need,
-  and paste the client JSON in the modal before signing in. Notion,
-  Linear, Slack and Figma connect with their integration/API/bot tokens.
-  Secrets are stored in the OS keyring only.
+  token. For Gmail, Google Drive, Google Calendar, Google Sheets,
+  Google Docs, Google Slides or YouTube, create a Google Desktop OAuth
+  client in your own Google Cloud project, enable the APIs you need
+  (including YouTube Data API v3 for YouTube), and paste the client JSON
+  in the modal before signing in. Notion, Linear, Slack and Figma connect
+  with their integration/API/bot tokens. Secrets are stored in the OS
+  keyring only. Connector tools are picked automatically from ordinary
+  requests such as "Ringkas 5 email terbaru"; you do not need to mention
+  a tool or connector name.
 
   Read tools run automatically once a provider is connected and can be
   switched on or off per tool. Every create, update, delete, send or
@@ -200,9 +204,11 @@ SkuyRouter (optional)
 New in 2.0.0
   Native Connectors modal inside SKUYCODE (Providers, Custom MCP,
   Activity) replaces the old browser setup page. Providers: GitHub,
-  Gmail, Google Drive, Google Calendar, Notion, Linear, Slack and Figma,
-  plus custom HTTPS MCP. Read tools run automatically with per-tool
-  switches; create/update/delete/send/upload actions require per-call
+  Gmail, Google Drive, Google Calendar, Google Sheets, Google Docs,
+  Google Slides, YouTube, Notion, Linear, Slack and Figma, plus custom
+  HTTPS MCP. Connector tools are routed automatically from ordinary
+  requests. Read tools run automatically with per-tool switches;
+  create/update/delete/send/upload actions require per-call
   approval in an in-app dialog (Deny, Escape, timeout or a closed app
   rejects). Secrets live in the OS keyring; state is stored in
   %APPDATA%\skuycode\connect\state.json on Windows or

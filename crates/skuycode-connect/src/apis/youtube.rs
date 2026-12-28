@@ -133,7 +133,10 @@ pub fn run(name: &str, token: &str, args: &Map<String, Value>) -> Result<String,
         "youtube_comment" => {
             let id = video_id(args)?;
             let text = arg(args, "text").trim();
-            if text.is_empty() || text.chars().count() > 10_000 || text.chars().any(|c| c.is_control() && c != '\n') {
+            if text.is_empty()
+                || text.chars().count() > 10_000
+                || text.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+            {
                 return Err("Enter a comment under 10,000 characters.".to_owned());
             }
             let bearer = format!("Bearer {token}");
@@ -179,7 +182,8 @@ fn update_video(token: &str, args: &Map<String, Value>) -> Result<String, String
         return Err("YouTube titles must be 100 characters or fewer.".to_owned());
     }
     if let Some(description) = description
-        && (description.chars().count() > 5_000 || description.chars().any(|c| c.is_control() && c != '\n'))
+        && (description.chars().count() > 5_000
+            || description.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')))
     {
         return Err("YouTube descriptions must be 5,000 characters or fewer.".to_owned());
     }
