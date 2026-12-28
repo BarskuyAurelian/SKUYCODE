@@ -7,8 +7,17 @@ use crate::http;
 
 const GRAPHQL: &str = "https://api.linear.app/graphql";
 
+fn auth_header(token: &str) -> String {
+    // Linear personal API keys (`lin_api_…`) use a bare Authorization header; OAuth tokens use Bearer.
+    if token.starts_with("lin_oauth_") || token.starts_with("eyJ") {
+        format!("Bearer {token}")
+    } else {
+        token.to_owned()
+    }
+}
+
 fn query(token: &str, body: Value) -> Result<Value, String> {
-    let auth = format!("Bearer {token}");
+    let auth = auth_header(token);
     let headers = [("Authorization", auth.as_str())];
     let value = http::post_json(GRAPHQL, &headers, &body, "Linear")?;
     if let Some(errors) = value.get("errors").and_then(Value::as_array)

@@ -1,12 +1,18 @@
 //! One-time import of the legacy Go helper's encrypted `links.dat` (Windows/DPAPI only).
 
+#[cfg(target_os = "windows")]
 use std::collections::BTreeMap;
 
+#[cfg(target_os = "windows")]
 use serde::Deserialize;
 
-use crate::state::{AccountV2, StateV2, TokenSet};
+use crate::state::StateV2;
+#[cfg(target_os = "windows")]
+use crate::state::{AccountV2, TokenSet};
+#[cfg(target_os = "windows")]
 use crate::{keyring, paths};
 
+#[cfg(target_os = "windows")]
 #[derive(Deserialize)]
 struct LegacyAccount {
     #[serde(rename = "Refresh", default)]
@@ -17,6 +23,7 @@ struct LegacyAccount {
     grants: BTreeMap<String, String>,
 }
 
+#[cfg(target_os = "windows")]
 #[derive(Deserialize)]
 struct LegacyState {
     #[serde(rename = "ID", default)]

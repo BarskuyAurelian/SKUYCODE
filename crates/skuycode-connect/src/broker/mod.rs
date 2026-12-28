@@ -73,13 +73,13 @@ where
 mod platform {
     use super::*;
     use crate::paths;
+    use std::os::unix::net::{UnixListener, UnixStream};
 
     pub fn start<F>(handler: F) -> Result<(), String>
     where
         F: Fn(ApprovalRequest) -> Result<ApprovalDecision, String> + Send + Sync + 'static,
     {
         use std::os::unix::fs::PermissionsExt as _;
-        use std::os::unix::net::{UnixListener, UnixStream};
         use std::sync::Arc;
 
         let path = paths::approval_socket()?;
