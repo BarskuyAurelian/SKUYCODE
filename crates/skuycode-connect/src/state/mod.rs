@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 
 use crate::paths;
-use crate::providers::ProviderSummary;
+use crate::providers::{ProviderId, ProviderSummary};
 
 const STATE_VERSION: u32 = 2;
 const MAX_ACTIVITY: usize = 120;
@@ -166,11 +166,10 @@ impl StateV2 {
 
     pub fn disconnect(&mut self, provider: &str) {
         self.accounts.remove(provider);
-        if provider == "gmail" || provider == "drive" || provider == "calendar" {
-            let any_google = ["gmail", "drive", "calendar"].iter().any(|p| self.is_connected(p));
-            if !any_google {
-                self.google_client_id.clear();
-            }
+        if ProviderId::parse(provider).is_some_and(ProviderId::is_google)
+            && !ProviderId::any_google_connected(self)
+        {
+            self.google_client_id.clear();
         }
     }
 

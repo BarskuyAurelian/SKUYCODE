@@ -249,7 +249,7 @@ fn google_auth<H: ConnectorsHost + 'static>(
     let field = TextInput::new(&state.google_client_input)
         .placeholder("Paste Desktop OAuth client JSON")
         .label("Desktop OAuth client JSON")
-        .description("Used for Gmail, Drive and Calendar. Saved in the OS keyring, never in state.json.")
+        .description("Used for Gmail, Drive, Calendar, Sheets, Docs, Slides and YouTube. Saved in the OS keyring, never in state.json.")
         .spellcheck(false)
         .width(None)
         .height(26.0)
@@ -270,7 +270,7 @@ fn google_auth<H: ConnectorsHost + 'static>(
             format!("Google Desktop OAuth client saved (ID {}).", data.google_client_id)
         }
     } else {
-        "No Google Desktop OAuth client saved yet. Create one in Google Cloud Console with Gmail, Drive and Calendar APIs enabled.".to_owned()
+        "No Google Desktop OAuth client saved yet. Create one in Google Cloud Console with Gmail, Drive, Calendar, Sheets, Docs, Slides and YouTube Data API v3 enabled.".to_owned()
     };
     let has_input = !state.google_client_input.text.trim().is_empty();
     let can_sign_in = !busy && (has_input || data.google_client_configured);

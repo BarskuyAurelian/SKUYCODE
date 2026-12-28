@@ -35,7 +35,10 @@ pub struct ProviderSummary {
 impl ProviderSummary {
     /// Google OAuth providers share one Desktop OAuth client JSON.
     pub fn is_google(&self) -> bool {
-        matches!(self.id.as_str(), "gmail" | "drive" | "calendar")
+        matches!(
+            self.id.as_str(),
+            "gmail" | "drive" | "calendar" | "sheets" | "docs" | "slides" | "youtube"
+        )
     }
 
     pub fn is_github(&self) -> bool {

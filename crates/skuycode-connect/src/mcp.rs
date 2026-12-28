@@ -13,7 +13,7 @@ use crate::{actions, apis, approval};
 
 pub const APPROVAL_TIMEOUT: Duration = Duration::from_secs(120);
 const TOOL_WATCH_INTERVAL: Duration = Duration::from_millis(350);
-const INSTRUCTIONS: &str = "SKUYCODE Connect provides native connector tools for GitHub, Gmail, Google Drive, Google Calendar, Notion, Linear, Slack and Figma. For Gmail, Google Drive and Google Calendar requests, use the gmail_*, drive_* and calendar_* tools directly instead of a browser skill or web browser. Read tools run without approval after the service is connected; write tools require SKUYCODE's in-app approval.";
+const INSTRUCTIONS: &str = "SKUYCODE Connect provides native tools for the user's connected GitHub, Gmail, Google Drive, Google Calendar, Google Sheets, Google Docs, Google Slides, YouTube, Notion, Linear, Slack and Figma accounts. Whenever the user asks for anything in these services — email/mail/inbox, files/folders, documents, spreadsheets/sheets, presentations/slides, calendar/events, videos/YouTube/channel, GitHub repositories/issues, Notion pages, Linear issues, Slack messages or Figma files — call the matching connector tool directly on your own initiative. Never ask the user to mention a connector or tool name; never open a website or use a browser skill when a native connector tool is available. If a service is not connected, tell the user to open Connectors. Read tools run without approval after the service is connected; write tools require SKUYCODE's in-app approval.";
 
 /// Runs the stdio server until stdin closes.
 pub fn serve() {
@@ -107,8 +107,7 @@ fn write_message(out: &Mutex<Stdout>, value: &Value) -> bool {
 
 /// Tool names currently advertised by `tools/list`; connections and read switches change it.
 fn tool_signature(state: &StateV2) -> Vec<bool> {
-    tools::CATALOG
-        .iter()
+    tools::catalog()
         .map(|spec| {
             let id = spec.provider.id();
             state.is_connected(id)
@@ -146,7 +145,7 @@ fn spawn_tool_watcher(out: Arc<Mutex<Stdout>>, initialized: Arc<AtomicBool>, mut
 fn schema_for(spec: &ToolSpec) -> Value {
     let mut properties = Map::new();
     for arg in spec.args {
-        let max = if matches!(arg.name, "content" | "body" | "text" | "message") { 32_000 } else { 2_048 };
+        let max = if matches!(arg.name, "content" | "body" | "text" | "message" | "values" | "description") { 32_000 } else { 2_048 };
         properties.insert(
             arg.name.to_owned(),
             json!({ "type": "string", "maxLength": max, "description": arg.description }),
@@ -162,7 +161,7 @@ fn schema_for(spec: &ToolSpec) -> Value {
 
 fn tool_list(state: &StateV2) -> Vec<Value> {
     let mut list = Vec::new();
-    for spec in tools::CATALOG {
+    for spec in tools::catalog() {
         let id = spec.provider.id();
         if !state.is_connected(id) {
             continue;

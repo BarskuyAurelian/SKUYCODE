@@ -42,11 +42,8 @@ pub fn disconnect(provider_id: &str) -> Result<StateV2, String> {
     let id = provider.id().to_owned();
     keyring::delete_token(&id).ok();
     let updated = state::update(|s| s.disconnect(&id))?;
-    if provider.is_google() {
-        let any_google = ["gmail", "drive", "calendar"].iter().any(|p| updated.is_connected(p));
-        if !any_google {
-            keyring::delete_google_client().ok();
-        }
+    if provider.is_google() && !ProviderId::any_google_connected(&updated) {
+        keyring::delete_google_client().ok();
     }
     record(&id, "disconnect", "account", true, "Disconnected locally");
     Ok(updated)

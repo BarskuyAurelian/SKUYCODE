@@ -201,7 +201,10 @@ fn clear_remote_inputs(state: &mut Connectors) {
 }
 
 fn is_google_id(id: &str) -> bool {
-    matches!(id, "gmail" | "drive" | "calendar")
+    matches!(
+        id,
+        "gmail" | "drive" | "calendar" | "sheets" | "docs" | "slides" | "youtube"
+    )
 }
 
 fn clean_secret(edit: &TextEdit) -> Option<String> {

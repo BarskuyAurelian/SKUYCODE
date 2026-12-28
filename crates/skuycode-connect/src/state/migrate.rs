@@ -70,7 +70,8 @@ pub(super) fn migrate_legacy() -> Result<Option<StateV2>, String> {
             } else {
                 account.login.clone()
             };
-            let is_google = matches!(provider.as_str(), "gmail" | "drive" | "calendar");
+            let is_google = crate::providers::ProviderId::parse(&provider)
+                .is_some_and(crate::providers::ProviderId::is_google);
             let auth = if provider == "github" { "github" } else { "google-oauth" };
             let mut read_tools = BTreeMap::new();
             for (tool, grant) in &account.grants {

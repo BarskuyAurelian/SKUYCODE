@@ -39,7 +39,7 @@ pub fn configure_google_client(raw: &str) -> Result<(String, String), String> {
     let current = StateV2::load()?;
     if !current.google_client_id.is_empty()
         && current.google_client_id != id
-        && ["gmail", "drive", "calendar"].iter().any(|p| current.is_connected(p))
+        && ProviderId::any_google_connected(&current)
     {
         return Err("Disconnect your Google services before changing clients.".to_owned());
     }

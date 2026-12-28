@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::providers::ProviderId;
 
+mod extra;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ToolKind {
@@ -64,7 +66,7 @@ impl ToolSpec {
 
 const NONE: &[ToolArg] = &[];
 
-pub const CATALOG: &[ToolSpec] = &[
+const BASE: &[ToolSpec] = &[
     // ---------------- GitHub ----------------
     ToolSpec {
         provider: ProviderId::Github,
@@ -154,14 +156,14 @@ pub const CATALOG: &[ToolSpec] = &[
     ToolSpec {
         provider: ProviderId::Gmail,
         name: "gmail_search",
-        description: "Find matching Gmail messages using Gmail search syntax",
+        description: "Search the user's Gmail messages (inbox, unread, sender, subject or keywords) using Gmail search syntax.",
         kind: ToolKind::Read,
         args: &[req("query", "Gmail search query")],
     },
     ToolSpec {
         provider: ProviderId::Gmail,
         name: "gmail_read",
-        description: "Read one email by message ID, without marking it as read",
+        description: "Read one Gmail email by message ID, without marking it as read.",
         kind: ToolKind::Read,
         args: &[req("id", "Message ID")],
     },
@@ -222,7 +224,7 @@ pub const CATALOG: &[ToolSpec] = &[
     ToolSpec {
         provider: ProviderId::Drive,
         name: "drive_search",
-        description: "Find Drive files by name",
+        description: "Search Google Drive files by name.",
         kind: ToolKind::Read,
         args: &[req("query", "File name to search for")],
     },
@@ -236,7 +238,7 @@ pub const CATALOG: &[ToolSpec] = &[
     ToolSpec {
         provider: ProviderId::Drive,
         name: "drive_read_file",
-        description: "Read a Drive file's metadata or text content by file ID.",
+        description: "Read a Google Drive file's metadata or text content by file ID.",
         kind: ToolKind::Read,
         args: &[req("id", "File ID")],
     },
@@ -288,21 +290,21 @@ pub const CATALOG: &[ToolSpec] = &[
     ToolSpec {
         provider: ProviderId::Calendar,
         name: "calendar_upcoming",
-        description: "List the next 20 events on the primary calendar",
+        description: "List the user's next 20 Google Calendar events on the primary calendar.",
         kind: ToolKind::Read,
         args: NONE,
     },
     ToolSpec {
         provider: ProviderId::Calendar,
         name: "calendar_search",
-        description: "Find upcoming events by keyword",
+        description: "Find upcoming Google Calendar events by keyword.",
         kind: ToolKind::Read,
         args: &[req("query", "Search keyword")],
     },
     ToolSpec {
         provider: ProviderId::Calendar,
         name: "calendar_list_calendars",
-        description: "List calendars visible to this account.",
+        description: "List Google Calendar calendars visible to this account.",
         kind: ToolKind::Read,
         args: NONE,
     },
@@ -471,7 +473,7 @@ pub const CATALOG: &[ToolSpec] = &[
     ToolSpec {
         provider: ProviderId::Slack,
         name: "slack_search",
-        description: "Search Slack messages.",
+        description: "Search the user's Slack messages.",
         kind: ToolKind::Read,
         args: &[req("query", "Search query")],
     },
@@ -569,12 +571,21 @@ pub const CATALOG: &[ToolSpec] = &[
     },
 ];
 
+/// Every native tool across all providers, in catalog order.
+pub fn catalog() -> impl Iterator<Item = &'static ToolSpec> {
+    BASE.iter()
+        .chain(extra::SHEETS.iter())
+        .chain(extra::DOCS.iter())
+        .chain(extra::SLIDES.iter())
+        .chain(extra::YOUTUBE.iter())
+}
+
 pub fn find(name: &str) -> Option<&'static ToolSpec> {
-    CATALOG.iter().find(|t| t.name == name)
+    catalog().find(|t| t.name == name)
 }
 
 pub fn for_provider(provider: ProviderId) -> impl Iterator<Item = &'static ToolSpec> {
-    CATALOG.iter().filter(move |t| t.provider == provider)
+    catalog().filter(move |t| t.provider == provider)
 }
 
 /// Validates that required arguments are present and all values are short single-line-safe strings
@@ -612,9 +623,9 @@ pub fn validate_args(spec: &ToolSpec, args: &serde_json::Map<String, serde_json:
 pub fn validate_value(name: &str, value: &str) -> Result<(), String> {
     let allow_newlines = matches!(
         name,
-        "body" | "content" | "description" | "message" | "text" | "emoji"
+        "body" | "content" | "description" | "message" | "text" | "values"
     );
-    let max = if matches!(name, "content" | "body" | "text" | "message") { 32_000 } else { 2_048 };
+    let max = if matches!(name, "content" | "body" | "text" | "message" | "values" | "description") { 32_000 } else { 2_048 };
     if value.is_empty() || value.len() > max {
         return Err(format!("Invalid {name}"));
     }

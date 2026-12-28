@@ -1,16 +1,21 @@
 //! Provider API implementations. Every call uses the shared `net-trust` HTTPS transport.
 
 mod calendar;
+mod docs;
 mod drive;
 mod figma;
 mod gmail;
 mod github;
 mod linear;
 mod notion;
+mod sheets;
 mod slack;
+mod slides;
+mod youtube;
 
 use serde_json::{Map, Value};
 
+use crate::http;
 use crate::providers::ProviderId;
 use crate::state::{StateV2, TokenSet};
 use crate::tools::{ToolKind, ToolSpec};
@@ -42,6 +47,22 @@ pub fn execute(state: &StateV2, spec: &ToolSpec, args: &Map<String, Value>) -> R
         ProviderId::Calendar => {
             let token = oauth::google_access_token(ProviderId::Calendar)?;
             calendar::run(spec.name, &token, args)?
+        }
+        ProviderId::Sheets => {
+            let token = oauth::google_access_token(ProviderId::Sheets)?;
+            sheets::run(spec.name, &token, args)?
+        }
+        ProviderId::Docs => {
+            let token = oauth::google_access_token(ProviderId::Docs)?;
+            docs::run(spec.name, &token, args)?
+        }
+        ProviderId::Slides => {
+            let token = oauth::google_access_token(ProviderId::Slides)?;
+            slides::run(spec.name, &token, args)?
+        }
+        ProviderId::Youtube => {
+            let token = oauth::google_access_token(ProviderId::Youtube)?;
+            youtube::run(spec.name, &token, args)?
         }
         ProviderId::Notion => {
             let token = static_token("notion")?;
@@ -97,6 +118,34 @@ pub fn check_access_with_token(provider: ProviderId, token: &str) -> Result<Stri
                 Ok(label.to_owned())
             }
         }
+        ProviderId::Sheets | ProviderId::Docs | ProviderId::Slides => {
+            let auth = format!("Bearer {token}");
+            let value = crate::http::get_json(
+                "https://www.googleapis.com/oauth2/v3/userinfo",
+                &[("Authorization", auth.as_str())],
+                provider.name(),
+            )?;
+            let label = value.get("email").and_then(Value::as_str).unwrap_or("");
+            if label.is_empty() {
+                Ok("Verified".to_owned())
+            } else {
+                Ok(label.to_owned())
+            }
+        }
+        ProviderId::Youtube => {
+            let auth = format!("Bearer {token}");
+            let value = crate::http::get_json(
+                "https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true",
+                &[("Authorization", auth.as_str())],
+                "YouTube",
+            )?;
+            let label = value.pointer("/items/0/snippet/title").and_then(Value::as_str).unwrap_or("");
+            if label.is_empty() {
+                Ok("Verified".to_owned())
+            } else {
+                Ok(label.to_owned())
+            }
+        }
         _ => Ok("Verified".to_owned()),
     }
 }
@@ -112,6 +161,10 @@ pub fn check_access(state: &StateV2, provider: ProviderId) -> Result<(), String>
             github_auth::token_for(state)?;
         }
         ProviderId::Gmail | ProviderId::Drive | ProviderId::Calendar => {
+            let token = oauth::google_access_token(provider)?;
+            check_access_with_token(provider, &token)?;
+        }
+        ProviderId::Sheets | ProviderId::Docs | ProviderId::Slides | ProviderId::Youtube => {
             let token = oauth::google_access_token(provider)?;
             check_access_with_token(provider, &token)?;
         }
@@ -267,4 +320,22 @@ fn pick<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
 
 pub(crate) fn json(value: Value) -> String {
     serde_json::to_string(&value).unwrap_or_else(|_| "{}".to_owned())
+}
+
+/// Lists Google Drive files of one Google Workspace MIME type by optional title keywords.
+/// Uses the narrow `drive.metadata.readonly` scope granted to Sheets, Docs and Slides.
+pub(crate) fn drive_documents(token: &str, mime: &str, query: &str, service: &str) -> Result<String, String> {
+    let escaped = query.trim().replace('\\', "\\\\").replace('\'', "\\'");
+    let mut q = format!("trashed = false and mimeType = '{mime}'");
+    if !escaped.is_empty() {
+        q.push_str(&format!(" and name contains '{escaped}'"));
+    }
+    let url = format!(
+        "https://www.googleapis.com/drive/v3/files?pageSize=25&orderBy=modifiedTime+desc&fields=files(id,name,mimeType,webViewLink,modifiedTime)&q={}",
+        http::percent_encode(&q)
+    );
+    let bearer = format!("Bearer {token}");
+    let value = http::get_json(&url, &[("Authorization", bearer.as_str())], service)?;
+    let files = value.get("files").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
+    Ok(json(compact(files, &["id", "name", "mimeType", "webViewLink", "modifiedTime"])))
 }
