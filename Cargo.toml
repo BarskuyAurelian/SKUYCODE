@@ -9,6 +9,7 @@ members = [
     "features/annotations",
     "features/composer-input",
     "features/connect",
+    "features/connectors",
     "features/dictation",
     "features/egg",
     "features/files",
@@ -64,6 +65,7 @@ members = [
     "crates/terminal",
     "crates/update-delta",
     "crates/ureq-web",
+    "crates/skuycode-connect",
     "crates/skuycode-router",
     "crates/win-install",
 ]

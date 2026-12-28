@@ -113,6 +113,7 @@ getrandom = "0.3"
 hex-client = { path = "../../crates/hex-client" }
 rusqlite = { version = "0.41", default-features = false, features = ["bundled", "cache", "hooks", "pointer", "serialize"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+opencode-feature-connectors = { path = "../../features/connectors" }
 opencode-feature-dictation = { path = "../../features/dictation" }
 opencode-feature-egg = { path = "../../features/egg" }
 opencode-feature-notifications = { path = "../../features/notifications" }
@@ -127,6 +128,7 @@ ureq = { workspace = true, features = ["rustls"] }
 # Zero-dependency router helpers: proxy URL parsing and the loopback SOCKS5 bridge used by
 # SkuyRouter.
 skuycode-router = { path = "../../crates/skuycode-router" }
+skuycode-connect = { path = "../../crates/skuycode-connect" }
 # The build's identity everywhere; its install, uninstall and update registration on Windows.
 win-install = { path = "../../crates/win-install" }
 

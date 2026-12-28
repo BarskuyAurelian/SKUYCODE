@@ -4,10 +4,12 @@
 #   packaging/linux/package-skuycode-linux.sh <skuycode-binary> <output-directory>
 #
 # Environment:
-#   OPENCODE_RUNE_VERSION    version the binary was built with (required, e.g. 1.9.0)
+#   OPENCODE_RUNE_VERSION    version the binary was built with (required, e.g. 2.0.0)
 #   SKUYCODE_CLI_DIR             directory holding a fetched Linux `opencode-cli` and
 #                            `opencode-cli.version`; when unset, scripts/fetch-cli.mjs downloads
 #                            the pinned OpenCode CLI 2.6.3 into the package
+#   SKUYCODE_CONNECT_BIN         `skuycode-connect` helper binary; defaults to the sibling of the
+#                            desktop binary (or target/release-quick/skuycode-connect)
 #   SKUYCODE_SKIP_APPIMAGE=1     skip the AppImage even when its runtime can be fetched
 #   SKUYCODE_REQUIRE_APPIMAGE=1  fail the run when the AppImage cannot be produced
 #   SKUYCODE_KEEP_SYMBOLS=1      do not strip the desktop binary
@@ -31,8 +33,22 @@ version=${OPENCODE_RUNE_VERSION:?OPENCODE_RUNE_VERSION is required}
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/../.." && pwd)
 
+connect_bin=${SKUYCODE_CONNECT_BIN:-}
+if [ -z "$connect_bin" ]; then
+  for candidate in "$(dirname "$bin")/skuycode-connect" "$repo_root/target/release-quick/skuycode-connect"; do
+    if [ -x "$candidate" ]; then
+      connect_bin=$candidate
+      break
+    fi
+  done
+fi
+[ -n "$connect_bin" ] && [ -x "$connect_bin" ] || die "skuycode-connect binary not found; build it with: cargo build --locked -p skuycode-connect --profile release-quick"
+connect_bin=$(realpath "$connect_bin")
+
 installed=$("$bin" --version 2>/dev/null || true)
 [[ $installed == "opencode-rune $version ("* ]] || die "binary --version is '$installed', expected 'opencode-rune $version (<channel>)'"
+connect_installed=$("$connect_bin" version 2>/dev/null || true)
+[[ $connect_installed == "SKUYCODE Connect $version" ]] || die "helper version is '$connect_installed', expected 'SKUYCODE Connect $version'"
 
 machine=$(uname -m)
 case $machine in
@@ -72,6 +88,13 @@ fi
 [[ $("$root/usr/bin/skuycode" --version) == "$installed" ]] || die "staged binary no longer reports '$installed' after stripping"
 "$root/usr/bin/skuycode" --unwind-check >/dev/null || die "staged binary failed --unwind-check"
 
+# 1b. Native SKUYCODE Connect helper beside the desktop binary.
+install -Dm755 "$connect_bin" "$root/usr/bin/skuycode-connect"
+if [ "${SKUYCODE_KEEP_SYMBOLS:-0}" != "1" ] && command -v strip >/dev/null 2>&1; then
+  strip --strip-unneeded "$root/usr/bin/skuycode-connect"
+fi
+[[ $("$root/usr/bin/skuycode-connect" version) == "$connect_installed" ]] || die "staged helper no longer reports '$connect_installed' after stripping"
+
 # 2. Dynamic dependencies (informational) and optional glibc ceiling check. `-V` adds the
 # version-need section where the required GLIBC_x.y symbols are listed.
 check_elf() {
@@ -100,6 +123,7 @@ check_elf() {
 
 if command -v readelf >/dev/null 2>&1; then
   check_elf "$root/usr/bin/skuycode" skuycode
+  check_elf "$root/usr/bin/skuycode-connect" skuycode-connect
 elif [ -n "${SKUYCODE_MAX_GLIBC:-}" ]; then
   die "readelf (binutils) is required when SKUYCODE_MAX_GLIBC is set"
 fi
@@ -179,6 +203,7 @@ LC_ALL=C tar --format=ustar --sort=name --owner=0 --group=0 --numeric-owner --mt
   -C "$root/usr" -cf - bin share | zstd -f -T0 -19 -q -o "$stem.tar.zst"
 tar_listing=$(zstd -dc "$stem.tar.zst" | tar --numeric-owner -tvf -)
 grep -Eq '^-rwxr-xr-x 0/0 .* bin/skuycode$' <<< "$tar_listing" || die "tar.zst is missing bin/skuycode"
+grep -Eq '^-rwxr-xr-x 0/0 .* bin/skuycode-connect$' <<< "$tar_listing" || die "tar.zst is missing bin/skuycode-connect"
 grep -Eq '^-rwxr-xr-x 0/0 .* share/opencode-rune/opencode-cli$' <<< "$tar_listing" || die "tar.zst is missing the bundled opencode-cli"
 grep -Eq '^-rw-r--r-- 0/0 .* share/opencode-rune/Bundled/skills/[^/]+/SKILL\.md$' <<< "$tar_listing" || die "tar.zst is missing the bundled skills"
 grep -Eq '^-rw-r--r-- 0/0 .* share/applications/skuycode\.desktop$' <<< "$tar_listing" || die "tar.zst is missing the desktop entry"
@@ -277,6 +302,8 @@ dpkg-deb -Zxz --root-owner-group --build "$root" "$stem.deb" >/dev/null
 rm -rf "$work/deb-extract"
 dpkg-deb --extract "$stem.deb" "$work/deb-extract"
 [[ $("$work/deb-extract/usr/bin/skuycode" --version) == "$installed" ]] || die "extracted deb binary does not run"
+[[ -x "$work/deb-extract/usr/bin/skuycode-connect" ]] || die "deb is missing the Connect helper"
+[[ $("$work/deb-extract/usr/bin/skuycode-connect" version) == "$connect_installed" ]] || die "extracted deb Connect helper does not run"
 [[ -x "$work/deb-extract/usr/share/opencode-rune/opencode-cli" ]] || die "deb is missing the bundled opencode-cli"
 grep -Fxq "Exec=/usr/bin/skuycode %u" "$work/deb-extract/usr/$desktop" || die "deb desktop entry Exec is wrong"
 echo "package-skuycode-linux: deb ok ($deb_arch)" >&2
@@ -285,6 +312,7 @@ rm -rf "$work/deb-extract"
 # 8. RPM package (zstd payload, no stripping so the bundled Bun-based CLI payload stays intact).
 rpm_version=${version//-/.}
 rpm_files="/usr/bin/skuycode
+/usr/bin/skuycode-connect
 /usr/share/opencode-rune/opencode-cli
 /usr/share/opencode-rune/opencode-cli.version
 /usr/share/opencode-rune/Bundled
@@ -336,6 +364,7 @@ cp "$rpm_file" "$stem.rpm"
 [[ $(rpm -qp --qf '%{VERSION}' "$stem.rpm" 2>/dev/null) == "$rpm_version" ]] || die "rpm Version is wrong"
 [[ $(rpm -qp --qf '%{PAYLOADCOMPRESSOR}' "$stem.rpm" 2>/dev/null) == "zstd" ]] || die "rpm payload is not zstd"
 rpm -qp --list "$stem.rpm" 2>/dev/null | grep -Fxq "/usr/bin/skuycode" || die "rpm is missing /usr/bin/skuycode"
+rpm -qp --list "$stem.rpm" 2>/dev/null | grep -Fxq "/usr/bin/skuycode-connect" || die "rpm is missing /usr/bin/skuycode-connect"
 rpm -qp --list "$stem.rpm" 2>/dev/null | grep -Fxq "/usr/share/opencode-rune/opencode-cli" || die "rpm is missing the bundled opencode-cli"
 rpm -qp --list "$stem.rpm" 2>/dev/null | grep -Eq '/usr/share/opencode-rune/Bundled/skills/[^/]+/SKILL\.md$' || die "rpm is missing the bundled skills"
 rpm -qp --list "$stem.rpm" 2>/dev/null | grep -Fxq "/usr/share/applications/skuycode.desktop" || die "rpm is missing the desktop entry"

@@ -1,0 +1,18 @@
+[package]
+name = "opencode-feature-connectors"
+version = "0.0.1"
+description = "Native Connectors modal: provider accounts, read-tool switches, custom HTTPS MCP, activity and per-call write approval for OpenCode (Rune)"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+harness-log = { path = "../../crates/harness-log" }
+opencode-kernel = { path = "../../crates/opencode-kernel" }
+opencode-ui = { path = "../../crates/opencode-ui" }
+rune.workspace = true
+rune-kit.workspace = true
+rune-theme-opencode.workspace = true
+
+[lints]
+workspace = true

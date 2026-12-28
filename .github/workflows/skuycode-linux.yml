@@ -42,8 +42,10 @@ jobs:
           key: skuycode-linux-check
       - name: Configure Zig C/C++/linker for glibc 2.31
         run: bash scripts/setup-linux-zig-cc.sh --glibc 2.31 --mode desktop
-      - name: Cargo check (Linux desktop)
-        run: cargo check --locked -p opencode-desktop
+      - name: Cargo check (Linux desktop and connector helper)
+        run: |
+          cargo check --locked -p opencode-desktop
+          cargo check --locked -p skuycode-connect
 
   package:
     needs: check
@@ -96,6 +98,7 @@ jobs:
           (cd target/SKUYCODE-Linux && sha256sum --check --strict SHA256SUMS)
           tar_listing=$(zstd -dc target/SKUYCODE-Linux/SKUYCODE-*-linux-x64.tar.zst | tar -tvf -)
           grep -q 'bin/skuycode' <<<"$tar_listing"
+          grep -q 'bin/skuycode-connect' <<<"$tar_listing"
           grep -q 'share/opencode-rune/opencode-cli' <<<"$tar_listing"
           grep -q 'share/applications/skuycode.desktop' <<<"$tar_listing"
       - uses: actions/upload-artifact@v4

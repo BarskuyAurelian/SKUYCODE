@@ -537,6 +537,7 @@ fn fail_closed_env(env: &mut BTreeMap<String, String>) {
 /// from `sidecar::shell_env::apply_service_overrides` at engine spawn and again after
 /// `saved_service_env` overrides so saved env cannot bypass an enabled route. An enabled route
 /// that is dead or not ready fails closed through a dead loopback sentinel.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn apply_env(env: &mut BTreeMap<String, String>) {
     let prefs = load_prefs();
     if !prefs.enabled {

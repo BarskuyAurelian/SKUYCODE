@@ -6,7 +6,7 @@ param([switch]$Launch)
 $ErrorActionPreference = 'Stop'
 $dst = Join-Path $env:LOCALAPPDATA 'Programs/SKUYCODE'
 $exe = Join-Path $dst 'SKUYCODE.exe'
-$files = @('SKUYCODE.exe','SKUYCODE Connect.exe','gh.exe','GitHub-CLI-LICENSE.txt','Go-LICENSE.txt','opencode-cli.exe','opencode-cli.version','LICENSE','THIRD_PARTY_NOTICES.md','START-HERE.txt','Superpowers-LICENSE.txt','OpenCode-CLI-LICENSE.txt','SKUYCODE.profile.md','Browser/index.json','Browser/engine.tar.zst')
+$files = @('SKUYCODE.exe','SKUYCODE Connect.exe','gh.exe','GitHub-CLI-LICENSE.txt','opencode-cli.exe','opencode-cli.version','LICENSE','THIRD_PARTY_NOTICES.md','START-HERE.txt','Superpowers-LICENSE.txt','OpenCode-CLI-LICENSE.txt','SKUYCODE.profile.md','Browser/index.json','Browser/engine.tar.zst')
 foreach ($file in $files) {
     if (!(Test-Path -LiteralPath (Join-Path $PSScriptRoot $file) -PathType Leaf)) { throw "Missing $file. Extract the whole ZIP first." }
 }

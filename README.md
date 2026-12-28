@@ -10,14 +10,14 @@
 
 <p align="center">
   <strong>Latest release:</strong>
-  <a href="https://github.com/BarskuyAurelian/SKUYCODE/releases/latest">SKUYCODE 1.9.0</a>
+  <a href="https://github.com/BarskuyAurelian/SKUYCODE/releases/latest">SKUYCODE 2.0.0</a>
   — Cloudflare WARP-only SkuyRouter with verified free-usage recovery
 </p>
 
 <p align="center">
   <a href="https://github.com/BarskuyAurelian/SKUYCODE/releases/latest"><strong>Download Latest Release</strong></a>
   ·
-  <a href="#whats-new-in-190">What's New</a>
+  <a href="#whats-new-in-200">What's New</a>
   ·
   <a href="#features">Features</a>
   ·
@@ -38,24 +38,22 @@ Maintained by **BarskuyAurelian** — [github.com/BarskuyAurelian/SKUYCODE](http
 
 ---
 
-## What's New in 1.9.0
+## What's New in 2.0.0
 
-**SKUYCODE 1.9.0** is the SkuyRouter release. SkuyRouter is now **Cloudflare WARP-only**: every route is verified with a real Cloudflare trace, free usage is confirmed before routing turns on, and a limited WARP exit is rotated automatically to a fresh registration. Legacy Proxy settings are backed up and disabled.
+**SKUYCODE 2.0.0** is the native Connectors release. Connector setup now lives inside SKUYCODE in a native **Connectors** modal, and `SKUYCODE Connect` is a Rust helper shared by Windows and Linux.
 
-| Area | What changed in 1.9.0 |
+| Area | What changed in 2.0.0 |
 | --- | --- |
-| **Cloudflare WARP-only SkuyRouter** | SkuyRouter replaces the old Egress router and uses Cloudflare WARP exclusively on `127.0.0.1:40000`. The UI exposes only the WARP backend; Tor, WireGuard, and Proxy Pool routing are removed from the active UI and recovery paths. Preferences live in `skuyrouter.json`; an existing `egress.json` is migrated once. |
-| **Legacy Proxy backup** | Existing Proxy settings are saved to `skuyrouter-proxy-backup.json`, cleared from live preferences, and never used for routing or recovery. When routing was previously on via Proxy it is turned off and marked for attention instead of silently changing routes. |
-| **Verified routing & recovery** | Routing turns on only after a real WARP trace (`warp=on`) **and** the strict free-usage probe confirms the current exit works. If the exit is limited, SkuyRouter rotates to a fresh WARP registration and verifies it again; if no working exit is confirmed, routing stays off or returns to direct and WARP Trusted Networks toggles are restored. |
-| **Automatic recovery** | When free usage runs out, the guard keeps your composer and draft mounted while Auto-recover rotates WARP through a bounded per-hold budget. Failed enable/rotate attempts turn routing off and restore trusted-network toggles so traffic never stays pinned to a limited exit. |
-| **Stricter routing state machine** | Explicit `Off` / `Checking` / `Enabling` / `On` (verified) / `Needs attention` / `Disabling` states, fail-closed `127.0.0.1:9` sentinel, **Repair WARP** / **Reconnect** actions, redacted diagnostics, and safer WARP Trusted Networks handling. |
-| **Free-usage probe & reset** | Strict CLI probe across the default free models with per-route, UTC-day caching. Reset usage runs a built-in WARP-only reset worker, requires two successful checks out of three per exit, backs up credentials, and clears only the saved free-tier sign-in after verified success. Cloudflare WARP registration refusals pause new registrations for 45 minutes. |
-| **Improved WARP install** | **Install Cloudflare WARP** accepts a local `.msi` or folder (`SKUYCODE_WARP_MSI`, `SKUYCODE_WARP_INSTALLER`, or the `warp-installer` folder under SKUYCODE's app-data directories), or downloads Cloudflare's official installer with progress and retries, verifies Cloudflare's Authenticode signature, installs after the administrator prompt, and waits for `warp-cli.exe`. |
-| **Bundled defaults** | First launch seeds 23 bundled skills, default MCP servers (`exa`, `serpapi`, `browse`; Windows also gets `office` and `word`), and the Superpowers plugin without overwriting existing configuration. |
-| **API Keys** | New API Keys dialog stores Exa and SerpApi keys in the OS keyring with masked fields and a show/hide toggle. A local `SKUYCODE.exe mcp-bridge` reads the saved key only for outbound MCP requests; keys never enter `opencode.json`, environment variables, prompts, or model context. |
-| **Platform & packaging** | Version, Windows installer, README, `START-HERE.txt`, Linux packaging metadata, and the Arch `PKGBUILD` are updated for 1.9.0. Linux packages carry the bundled skills, and unpacked Linux in-app updates preserve the `Bundled` folder. |
+| **Native Connectors modal** | Clicking **Connectors** opens an in-app modal (`DialogSize::XLarge`) with Providers, Custom MCP, and Activity sections. No local browser setup page is opened; only provider OAuth sign-in opens the default browser. |
+| **Native providers** | GitHub (GitHub CLI or personal access token), Gmail, Google Drive, Google Calendar (Desktop OAuth client JSON with PKCE loopback), Notion, Linear, Slack, and Figma (integration/API/bot tokens). Secrets are stored in the OS keyring only. |
+| **Read tools vs. CRUD approvals** | Read tools run without a prompt once an account is connected and can be toggled per tool. Every create, update, delete, send, upload, or other write action asks for approval in a native SKUYCODE dialog: **Allow once** runs that one call, while **Deny**, Escape, timeout, or an unavailable app rejects it. |
+| **Local approval broker** | The helper requests CRUD approval over a user-only local IPC channel (Windows named pipe, Linux `0600` Unix socket). Requests fail closed when SKUYCODE is not running. |
+| **Custom HTTPS MCP** | Curated remote MCPs (Notion, Linear, Sentry, Slack, Figma) and custom public HTTPS endpoints are added to global OpenCode MCP settings from the modal, with sign-in, sign-out, and live status. |
+| **Rust helper (Windows + Linux)** | The Go helper and its browser management UI were removed. `SKUYCODE Connect` (`skuycode-connect`) is a Rust workspace crate (`crates/skuycode-connect`) built for both Windows and Linux and registered with OpenCode as MCP server `skuycode_connect`. |
+| **Migration & compatibility** | The original twelve read-only tool names keep their names and arguments. The legacy Windows `links.dat` store is migrated once, and connector state lives in `%APPDATA%\skuycode\connect\state.json` on Windows or `${XDG_DATA_HOME:-~/.local/share}/skuycode/connect/state.json` on Linux. |
+| **Platform & packaging** | Version, Windows installer, README, `START-HERE.txt`, Linux packaging scripts, and the Arch `PKGBUILD` are updated for 2.0.0. Windows and Linux packages both ship the native Connect helper. |
 
-Existing users on **SKUYCODE 0.9.0 or earlier** receive the update through the built-in GitHub Releases updater once the non-draft `v1.9.0` release includes the refreshed `SKUYCODE-Setup-1.9.0.exe` and its matching SHA-256 in the release notes. See [Publishing a New Update](#publishing-a-new-update-auto-updater) for the release checklist.
+Existing users on **SKUYCODE 1.9.0 or earlier** receive the update through the built-in GitHub Releases updater once the non-draft `v2.0.0` release includes the refreshed `SKUYCODE-Setup-2.0.0.exe` and its matching SHA-256 in the release notes. See [Publishing a New Update](#publishing-a-new-update-auto-updater) for the release checklist.
 
 ---
 
@@ -69,11 +67,11 @@ Existing users on **SKUYCODE 0.9.0 or earlier** receive the update through the b
 - **Bundled Defaults** — fresh installs ship 23 user skills, default MCP servers (`exa`, `serpapi`, `browse`, plus Office COM and Word on Windows) and the Superpowers plugin. The first launch seeds skills and merges missing entries into the engine's `opencode.json` without overwriting existing settings; see [Bundled Defaults](#bundled-defaults).
 - **API Keys Dialog** — paste Exa and SerpApi keys into the OS keyring with masked fields and a show/hide eye toggle; keys never enter `opencode.json`, environment variables, prompts, or model context.
 - **Built-in Browser Pane** — inspect live web apps, capture screenshots, and let the agent test workflows directly inside Windows sessions (`Ctrl+Alt+B`).
-- **Connectors (`SKUYCODE Connect`)** — optional local helper (`SKUYCODE Connect.exe`) for read-only GitHub, Gmail, Google Drive, Google Calendar, and third-party MCP integrations with DPAPI credential protection on Windows.
+- **Connectors (`SKUYCODE Connect`)** - native in-app Connectors modal for GitHub, Gmail, Google Drive, Google Calendar, Notion, Linear, Slack, Figma, and custom HTTPS MCP servers. Read tools run automatically; create/update/delete/send/upload actions require per-call approval. Secrets live in the OS keyring; the Rust helper runs on Windows and Linux.
 
 ### Automatic Updates
 - **In-App GitHub Releases Updater** — SKUYCODE automatically checks `https://github.com/BarskuyAurelian/SKUYCODE/releases/latest` shortly after launch and every 6 hours.
-- **One-Click Update Modal** — when a newer release (`v1.8.0`, `v1.9.0`, etc.) is published, a compact modal appears with release notes and an **Update SKUYCODE** button.
+- **One-Click Update Modal** — when a newer release (`v1.8.0`, `v2.0.0`, etc.) is published, a compact modal appears with release notes and an **Update SKUYCODE** button.
 - **Verified Silent Upgrade** — downloads `SKUYCODE-Setup-<version>.exe` with live progress, verifies its SHA-256 checksum when listed in the release notes, upgrades in place, and restarts SKUYCODE automatically.
 - **Manual Check Anytime** — run **Check for SKUYCODE updates** from the Command Palette or click **Check updates** in the SkuyRouter dialog footer.
 
@@ -132,11 +130,11 @@ Prompt profile commands:
 ## Installation
 
 ### Windows x64 (Recommended)
-1. Download **`SKUYCODE-Setup-1.9.0.exe`** from the [Releases page](https://github.com/BarskuyAurelian/SKUYCODE/releases/latest).
+1. Download **`SKUYCODE-Setup-2.0.0.exe`** from the [Releases page](https://github.com/BarskuyAurelian/SKUYCODE/releases/latest).
 2. Verify the download against the `SHA-256` published in that release's notes:
 
    ~~~powershell
-   Get-FileHash .\SKUYCODE-Setup-1.9.0.exe -Algorithm SHA256
+   Get-FileHash .\SKUYCODE-Setup-2.0.0.exe -Algorithm SHA256
    ~~~
 
 3. Run the installer and follow the prompts (no administrator rights required; installs to `%LOCALAPPDATA%\Programs\SKUYCODE`).
@@ -145,8 +143,8 @@ Prompt profile commands:
 > SKUYCODE installers are self-published and not code-signed. Only bypass a Windows SmartScreen prompt (**More info** → **Run anyway**) after the SHA-256 matches the release notes and you downloaded the file from the official repository.
 
 ### Updating from an Older Version
-- **Automatic:** SKUYCODE 0.9.0 and later check GitHub Releases shortly after launch and every 6 hours. When `v1.9.0` is published, an update modal appears with release notes and an **Update SKUYCODE** button; the installer is downloaded, its SHA-256 is verified when present in the release notes, and the upgrade runs silently before relaunching.
-- **Manual:** run `SKUYCODE-Setup-1.9.0.exe` from the release page. Existing data in `%APPDATA%\skuycode\` (sessions, engine configuration, SkuyRouter preferences, and skills) stays in place, and saved API keys remain in the OS keyring. Existing Proxy preferences are backed up to `skuyrouter-proxy-backup.json` and disabled on first load.
+- **Automatic:** SKUYCODE 0.9.0 and later check GitHub Releases shortly after launch and every 6 hours. When `v2.0.0` is published, an update modal appears with release notes and an **Update SKUYCODE** button; the installer is downloaded, its SHA-256 is verified when present in the release notes, and the upgrade runs silently before relaunching.
+- **Manual:** run `SKUYCODE-Setup-2.0.0.exe` from the release page. Existing data in `%APPDATA%\skuycode\` (sessions, engine configuration, SkuyRouter preferences, and skills) stays in place, and saved API keys remain in the OS keyring. Existing Proxy preferences are backed up to `skuyrouter-proxy-backup.json` and disabled on first load.
 
 ### Portable Install (Windows x64)
 If using a portable package, extract the entire folder and run `Install.bat` to copy files to `%LOCALAPPDATA%\Programs\SKUYCODE`, clear download marks, and create shortcuts.
@@ -156,7 +154,7 @@ Linux packages (`.tar.zst`, `.deb`, `.rpm`, `.AppImage`) can be built with `Buil
 
 ```bash
 # Example: extract portable XDG tarball
-tar -I zstd -xf SKUYCODE-1.9.0-linux-x64.tar.zst -C ~/.local
+tar -I zstd -xf SKUYCODE-2.0.0-linux-x64.tar.zst -C ~/.local
 ~/.local/bin/skuycode
 ```
 
@@ -176,7 +174,7 @@ makepkg -si
 | App Install | `%LOCALAPPDATA%\Programs\SKUYCODE\SKUYCODE.exe` |
 | App Data & Database | `%APPDATA%\skuycode\` |
 | SkuyRouter Config | `%APPDATA%\skuycode\skuyrouter.json` (legacy `egress.json` is migrated once; legacy Proxy settings are backed up to `skuyrouter-proxy-backup.json` and disabled) |
-| Connectors Credentials | `%LOCALAPPDATA%\SKUYCODE\Connect\` |
+| Connectors State | `%APPDATA%\skuycode\connect\state.json` (legacy `%LOCALAPPDATA%\SKUYCODE\Connect\links.dat` is migrated once; tokens live in the OS keyring) |
 | Desktop Logs | `%LOCALAPPDATA%\skuycode\Logs\` |
 | Custom Instructions | `SKUYCODE.profile.md` (next to `SKUYCODE.exe`, UTF-8, ≤ 16 KiB) |
 | Engine Config & Skills | `%APPDATA%\skuycode\engine\config\opencode\` (`opencode.json`, `skills\`, `AGENTS.md`) |
@@ -210,7 +208,6 @@ Open **API Keys** in the app (`skuycode.api_keys` command) to paste Exa and Serp
 ### Prerequisites (Windows x64)
 - [Rust](https://rustup.rs/) stable toolchain (`x86_64-pc-windows-msvc`) + Visual Studio Build Tools (C++ workload)
 - [Node.js](https://nodejs.org/) 18+
-- [Go](https://go.dev/) 1.24.5+ (builds `SKUYCODE Connect.exe`)
 - [Inno Setup 6](https://jrsoftware.org/isinfo.php) (optional, builds `SKUYCODE-Setup-<version>.exe`)
 
 ### Build Windows Binary & Package
@@ -225,7 +222,7 @@ To compile the Windows setup installer:
 ```powershell
 & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" .\skuycode-setup.iss
 ```
-Output is written to `userdesktop\SKUYCODE-Setup-1.9.0.exe`.
+Output is written to `userdesktop\SKUYCODE-Setup-2.0.0.exe`.
 
 ### Build Linux Packages
 Install the native dependencies (`clang`, `cmake`, `pkg-config`, `nasm`, `libfontconfig1-dev`, `libxkbcommon-dev`, `libwayland-dev`, `libx11-dev`, `libxcb1-dev`, `libdbus-1-dev`, `libudev-dev`, `libssl-dev`, `rpm`, `squashfs-tools`, `zstd`, `binutils`), then run:
@@ -249,14 +246,14 @@ To ship an update to every installed SKUYCODE user:
 4. Create a **draft** GitHub Release for that tag. Attach `SKUYCODE-Setup-<version>.exe` and include the user-facing changes, installer name, size, and a line such as `SHA-256: <64-hex-digest>` in the notes. The in-app updater reads the first 64-character hex token on a line containing `SHA-256` or `SHA256` and verifies the downloaded installer against it. The updater prefers asset names that start with `SKUYCODE-Setup-` and end with `.exe`.
 5. Publish the release once the Windows installer is attached. Drafts and prereleases are ignored by `/releases/latest`. Installed copies then detect the strictly newer semantic version shortly after launch (and every 6 hours), show the **SKUYCODE Update** modal with notes, download the installer with live progress, verify the SHA-256, install silently, and relaunch. Users can also trigger **Check for SKUYCODE updates** manually.
 
-When refreshing an already-published same-version build (for example, rebuilding `1.9.0`), keep the version at `1.9.0`, re-point the `v1.9.0` tag to the tested commit, delete the old `SKUYCODE-Setup-1.9.0.exe` asset before uploading the new one, and update the asset size and `SHA-256` in the release notes together with the asset.
+When refreshing an already-published same-version build (for example, rebuilding `2.0.0`), keep the version at `2.0.0`, re-point the `v2.0.0` tag to the tested commit, delete the old `SKUYCODE-Setup-2.0.0.exe` asset before uploading the new one, and update the asset size and `SHA-256` in the release notes together with the asset.
 
 ---
 
 ## Troubleshooting
 
-- **The update modal does not appear** — Confirm the newest GitHub Release is published (not a draft or prerelease), uses a strictly newer semantic version tag than the running app (`v1.9.0`), and includes a `SKUYCODE-Setup-*.exe` asset. Run **Check for SKUYCODE updates** from the Command Palette. The app checks shortly after launch and every 6 hours; drafts and prereleases are ignored by `/releases/latest`.
-- **Checksum verification failed** — The downloaded installer does not match the `SHA-256` in the release notes. Retry the update, or download `SKUYCODE-Setup-1.9.0.exe` manually from the official [Releases page](https://github.com/BarskuyAurelian/SKUYCODE/releases) and verify it with `Get-FileHash`. Maintainers should confirm the notes hash matches the attached installer before publishing.
+- **The update modal does not appear** — Confirm the newest GitHub Release is published (not a draft or prerelease), uses a strictly newer semantic version tag than the running app (`v2.0.0`), and includes a `SKUYCODE-Setup-*.exe` asset. Run **Check for SKUYCODE updates** from the Command Palette. The app checks shortly after launch and every 6 hours; drafts and prereleases are ignored by `/releases/latest`.
+- **Checksum verification failed** — The downloaded installer does not match the `SHA-256` in the release notes. Retry the update, or download `SKUYCODE-Setup-2.0.0.exe` manually from the official [Releases page](https://github.com/BarskuyAurelian/SKUYCODE/releases) and verify it with `Get-FileHash`. Maintainers should confirm the notes hash matches the attached installer before publishing.
 - **SkuyRouter says Needs attention** — Open the SkuyRouter dialog for the concrete reason and use **Repair WARP** / **Reconnect**. Routing stays fail-closed to `127.0.0.1:9` instead of silently going direct; copy the redacted diagnostics if further help is needed. If a previously enabled Proxy route was disabled during migration, turn routing on again after configuring Cloudflare WARP.
 - **Free usage is exhausted** — Use **Retry recovery**, **Reset usage**, or **Connect** from the panel. Finish sending before resetting: Reset usage closes and reopens SKUYCODE under the reset worker, then sends `continue` in the same chat. A failed reset keeps your saved sign-in and leaves the recovery panel available. A refused Cloudflare WARP registration pauses new registrations for 45 minutes; automatic recovery waits for the cooldown to expire before trying again. Failed enable/rotate attempts return routing to direct instead of staying on a limited exit.
 - **A bundled MCP server is not available yet** — The first launch needs internet access once to download the `browse` CLI (and, on Windows, Node.js, `uv`, Python packages, and Word/Office runtimes). Each MCP entry is added only after its runtime is ready; failures are logged and retried on the next launch. Check `%LOCALAPPDATA%\skuycode\Logs\`. Existing skills, MCP servers, plugins, and credentials are never overwritten.
@@ -278,7 +275,9 @@ apps/desktop/src/jailbreak/   Prompt library panel, matching, AGENTS.md sync and
 crates/skuycode-router/   Loopback routing, URL parsing/redaction and legacy Proxy helper crate
 crates/opencode-*/        Core runtime, UI, storage, i18n, and plugin crates
 features/                 Modular UI/feature crates (settings, review, files, terminal, ...)
-skuycode/                 SKUYCODE Connect (Go), skills, bundled Word/Office sources, profile template, SVG mark, START-HERE guide
+crates/skuycode-connect/  Native Rust SKUYCODE Connect helper, MCP server, provider tools and approval broker
+features/connectors/      Native in-app Connectors modal feature crate
+skuycode/                 skills, bundled Word/Office sources, profile template, SVG mark, START-HERE guide
 packaging/                Linux packaging scripts and Arch PKGBUILD
 skuycode-setup.iss        Inno Setup installer script for Windows
 ```

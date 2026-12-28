@@ -238,6 +238,8 @@ pub fn build() -> Kernel<App> {
     b.with_feature(&crate::attachments::ComposerInputFeature);
     b.with_feature(&crate::connect::ConnectFeature);
     #[cfg(not(target_arch = "wasm32"))]
+    b.with_feature(&crate::dialogs::connectors::ConnectorsFeature);
+    #[cfg(not(target_arch = "wasm32"))]
     b.with_feature(&crate::dictation::DictationFeature);
     b.with_feature(&crate::files::FilesFeature);
     b.with_feature(&crate::find::FindFeature);

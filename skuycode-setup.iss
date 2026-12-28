@@ -6,8 +6,8 @@
 [Setup]
 AppId=SKUYCODE
 AppName=SKUYCODE
-AppVersion=1.9.0
-AppVerName=SKUYCODE 1.9.0
+AppVersion=2.0.0
+AppVerName=SKUYCODE 2.0.0
 AppPublisher=BarskuyAurelian
 AppPublisherURL=https://github.com/BarskuyAurelian/SKUYCODE
 AppSupportURL=https://github.com/BarskuyAurelian/SKUYCODE
@@ -16,7 +16,7 @@ DefaultDirName={localappdata}\Programs\SKUYCODE
 DefaultGroupName=SKUYCODE
 DisableProgramGroupPage=yes
 OutputDir=userdesktop
-OutputBaseFilename=SKUYCODE-Setup-1.9.0
+OutputBaseFilename=SKUYCODE-Setup-2.0.0
 SetupIconFile=apps\desktop\assets\icon.ico
 UninstallDisplayIcon={app}\SKUYCODE.exe
 UninstallDisplayName=SKUYCODE
@@ -29,10 +29,14 @@ ArchitecturesInstallIn64BitMode=x64compatible
 CloseApplications=yes
 RestartApplications=no
 UsePreviousAppDir=yes
-VersionInfoVersion=1.9.0.0
+VersionInfoVersion=2.0.0.0
 VersionInfoProductName=SKUYCODE
 VersionInfoDescription=SKUYCODE Setup
 VersionInfoCompany=BarskuyAurelian
+
+[InstallDelete]
+; The 1.9.x Go helper license is obsolete in 2.0.0 (native Rust helper).
+Type: files; Name: "{app}\Go-LICENSE.txt"
 
 [Files]
 ; Copies the complete staged build: SKUYCODE.exe, SKUYCODE Connect.exe,

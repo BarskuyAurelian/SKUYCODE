@@ -1,4 +1,4 @@
-SKUYCODE 1.9.0   /   Windows x64 and Linux x64/arm64
+SKUYCODE 2.0.0   /   Windows x64 and Linux x64/arm64
 Maintained by BarskuyAurelian
 https://github.com/BarskuyAurelian/SKUYCODE
 
@@ -30,7 +30,7 @@ Bundled defaults
   the entry's ALLOWED_DIRECTORIES / OFFICE_COM_ALLOWED_ROOTS to narrow it.
 
 On Linux: use the .deb, .rpm, AppImage or Arch package from the GitHub
-release, or extract SKUYCODE-1.9.0-linux-x64.tar.zst under ~/.local and
+release, or extract SKUYCODE-2.0.0-linux-x64.tar.zst under ~/.local and
 run ~/.local/bin/skuycode. SkuyRouter uses Cloudflare WARP through
 warp-cli / warp-svc and pkexec or sudo. On Linux preferences live in
 ~/.local/share/skuycode/. See README.md for the full Linux build steps.
@@ -56,16 +56,9 @@ What to try in 0.4
   provider. Never paste passwords into chat. The new fill action refuses
   password inputs. This is not a security boundary for other tools.
 
-  For reusable projects, select Connectors > Templates. Try a starter
-  or search public GitHub by keyword, then copy a review prompt to chat.
-  The gallery works signed out. Search sends the query to GitHub. It
-  may be rate limited. Sign in via Apps > GitHub to let the agent search
-  templates and read repository READMEs through the connector. Review
-  the license, files and dependencies before you reuse a project.
-
-  Moving from 0.3 with linked accounts? Keep your previous folder until
-  you confirm the update. In Connectors > Setup help, choose Register
-  this folder, then reload configuration to use the new connector tools.
+  For reusable projects, open Connectors and connect GitHub (or ask the
+  agent to search and read public repository READMEs). Review the
+  license, files and dependencies before you reuse a project.
 
 Start a project
   Open a folder you trust. Choose Free models to see every enabled OpenCode
@@ -105,24 +98,25 @@ Browser and connections
   your page. Review site permissions before granting access. The engine
   requires native Windows. Page rendering under Wine is unsupported.
 
-  Click Connectors. A local setup page opens in your default browser.
-  Keep its private URL to yourself. GitHub uses the official GitHub CLI
-  and a browser code. The CLI can request broader access than the read
-  tools included here. For Gmail, Calendar or Drive, first follow the
-  Google setup steps to enable the APIs you need and import a Desktop
-  OAuth client JSON from your own Google Cloud project. Then sign in
-  for each service. Organization policies may require admin approval.
+  Click Connectors. A native Connectors modal opens inside SKUYCODE
+  with Providers, Custom MCP and Activity sections. No local browser
+  setup page is opened; only provider OAuth sign-in uses your default
+  browser. GitHub uses the official GitHub CLI or a personal access
+  token. For Gmail, Calendar or Drive, create a Google Desktop OAuth
+  client in your own Google Cloud project, enable the APIs you need,
+  and paste the client JSON in the modal before signing in. Notion,
+  Linear, Slack and Figma connect with their integration/API/bot tokens.
+  Secrets are stored in the OS keyring only.
 
-  Built-in tools only read data and ask before use by default. Tool
-  results can reach your selected AI provider. Windows protects local
-  Google secrets with DPAPI. GitHub CLI manages its own sign-in.
-  Only add trusted external MCP servers. They have their own permissions
-  and may offer write actions. Check their status and sign in via /mcp.
-
-  Connections register in global OpenCode settings. Reload configuration
-  or restart the app after setup. If you move the app, open Setup help
-  and choose Register this folder. Keep the Browser folder, gh.exe and
-  SKUYCODE Connect.exe beside the app. Editable code is in the Source ZIP.
+  Read tools run automatically once a provider is connected and can be
+  switched on or off per tool. Every create, update, delete, send or
+  upload action asks for approval in a SKUYCODE dialog: Allow once
+  approves that single call; Deny, Escape, timeout or a closed app
+  denies it. Tool results can reach your selected AI provider.
+  Custom HTTPS MCP servers register in global OpenCode settings. Only
+  add trusted external MCP servers. Keep SKUYCODE Connect.exe beside
+  SKUYCODE.exe on Windows (Linux packages install skuycode-connect
+  beside skuycode). Editable code is in the Source ZIP.
 
 Reset usage
   When free usage runs out, SKUYCODE does not replace the message box while
@@ -202,6 +196,20 @@ SkuyRouter (optional)
   route. SkuyRouter preferences live in skuyrouter.json; an older
   egress.json is migrated once, and old Tor/WireGuard routes are never
   silently carried over to a direct connection.
+
+New in 2.0.0
+  Native Connectors modal inside SKUYCODE (Providers, Custom MCP,
+  Activity) replaces the old browser setup page. Providers: GitHub,
+  Gmail, Google Drive, Google Calendar, Notion, Linear, Slack and Figma,
+  plus custom HTTPS MCP. Read tools run automatically with per-tool
+  switches; create/update/delete/send/upload actions require per-call
+  approval in an in-app dialog (Deny, Escape, timeout or a closed app
+  rejects). Secrets live in the OS keyring; state is stored in
+  %APPDATA%\skuycode\connect\state.json on Windows or
+  ~/.local/share/skuycode/connect/state.json on Linux. The helper is
+  now a Rust binary (SKUYCODE Connect.exe / skuycode-connect) shipped
+  on both Windows and Linux, replacing the old Go helper. Existing
+  Go links.dat data on Windows is migrated once.
 
 New in 1.9.0
   SkuyRouter replaces the old Egress router and uses Cloudflare WARP only:

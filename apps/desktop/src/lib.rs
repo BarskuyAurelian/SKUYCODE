@@ -602,6 +602,10 @@ pub fn run_native() {
     // `BackgroundService`) and ask for the first reads now (`launch::head_start`), unless the
     // local server is disabled via CLI/env override or the synchronized boot marker. Runs before
     // `effective_launch_renderer()` so sidecar startup never waits on `Opening::boot()`.
+    #[cfg(not(target_arch = "wasm32"))]
+    if !headless() && !drive {
+        dialogs::connectors::start_approval_broker();
+    }
     if !headless() && !drive && !servers::local_server_disabled() {
         skuycode::provision::start();
         servers::sidecar::start();

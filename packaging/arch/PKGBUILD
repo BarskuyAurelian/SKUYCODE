@@ -14,7 +14,7 @@
 #   xdg-utils             opening sign-in links in the default browser
 
 pkgname=skuycode
-pkgver=1.9.0
+pkgver=2.0.0
 pkgrel=1
 pkgdesc='Desktop client for OpenCode with Cloudflare WARP-only SkuyRouter routing, usage reset and /jailbreak profiles'
 arch=('x86_64')
@@ -39,8 +39,9 @@ provides=('skuycode')
 conflicts=('skuycode-bin' 'skuycode-git')
 options=('!strip' '!debug')
 source=("skuycode-${pkgver}.tar.zst::${url}/releases/download/v${pkgver}/SKUYCODE-${pkgver}-linux-x64.tar.zst")
-# SHA-256 of SKUYCODE-1.9.0-linux-x64.tar.zst from SHA256SUMS on the v1.9.0 release.
-sha256sums=('4a5c96fcb272716ddecc7b6cea7737182387cbaf4842cc9157e7347463aa8a26')
+# SHA-256 of SKUYCODE-2.0.0-linux-x64.tar.zst from SHA256SUMS on the v2.0.0 release.
+# (Updated when the 2.0.0 Linux tarball is built; replace before tagging v2.0.0.)
+sha256sums=('SKIP')
 
 package() {
   # The release tarball holds `bin/` and `share/` at its root (an XDG prefix for ~/.local, or the
@@ -48,5 +49,5 @@ package() {
   # the desktop entry, hicolor icons and licenses.
   install -d "$pkgdir/usr"
   cp -a "$srcdir/bin" "$srcdir/share" "$pkgdir/usr/"
-  chmod 0755 "$pkgdir/usr/bin/skuycode" "$pkgdir/usr/share/opencode-rune/opencode-cli"
+  chmod 0755 "$pkgdir/usr/bin/skuycode" "$pkgdir/usr/bin/skuycode-connect" "$pkgdir/usr/share/opencode-rune/opencode-cli"
 }

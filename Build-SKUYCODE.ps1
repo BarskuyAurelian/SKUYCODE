@@ -11,7 +11,7 @@ try {
     $env:OPENCODE_RUNE_WINDOW_TITLE = 'SKUYCODE'
     $env:OPENCODE_RUNE_BUNDLE_ID = 'dev.skuycode.app'
     $env:OPENCODE_RUNE_URL_SCHEME = 'skuycode'
-    $env:OPENCODE_RUNE_VERSION = '1.9.0'
+    $env:OPENCODE_RUNE_VERSION = '2.0.0'
     if (-not $env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR = Join-Path $root 'target' }
     $target = 'x86_64-pc-windows-msvc'
     $profile = if ($Optimized) { 'release-quick' } else { 'dev-fast' }
@@ -28,7 +28,7 @@ try {
         throw 'The CLI does not match the pinned Windows x64 baseline package.'
     }
     Set-Content -LiteralPath (Join-Path $out 'opencode-cli.version') -Encoding ascii -Value '2.6.3'
-    $compileArgs = @('build','--locked','--target',$target,'-p','opencode-desktop','--profile',$profile,'--no-default-features')
+    $compileArgs = @('build','--locked','--target',$target,'-p','opencode-desktop','-p','skuycode-connect','--profile',$profile,'--no-default-features')
     if ($Optimized) {
         $compileArgs += @('--config','profile.release-quick.opt-level=2','--config','profile.release-quick.codegen-units=64')
     }
@@ -52,6 +52,9 @@ try {
     }
     if ($LASTEXITCODE) { throw 'Cargo build failed. Check the first error above.' }
     Copy-Item (Join-Path $env:CARGO_TARGET_DIR "$target/$profile/opencode-desktop.exe") "$out/SKUYCODE.exe"
+    Copy-Item (Join-Path $env:CARGO_TARGET_DIR "$target/$profile/skuycode-connect.exe") "$out/SKUYCODE Connect.exe"
+    $staleLicense = Join-Path $out 'Go-LICENSE.txt'
+    if (Test-Path -LiteralPath $staleLicense) { Remove-Item -LiteralPath $staleLicense -Force }
     foreach ($file in @('LICENSE','THIRD_PARTY_NOTICES.md','Install.bat','skuycode/START-HERE.txt','skuycode/Install-SKUYCODE.ps1','skuycode/OpenCode-CLI-LICENSE.txt')) {
         Copy-Item $file $out
     }
@@ -70,12 +73,7 @@ try {
     Copy-Item 'skuycode/bundled/word' "$bundle/word" -Recurse -Force
     Copy-Item 'skuycode/bundled/office' "$bundle/office" -Recurse -Force
     if (!(Test-Path "$out/SKUYCODE.profile.md")) { Copy-Item 'skuycode/SKUYCODE.profile.md' "$out/SKUYCODE.profile.md" }
-    Push-Location 'skuycode/connect'
-    try {
-        go build -trimpath -ldflags="-H windowsgui -s -w" -o "$out/SKUYCODE Connect.exe" .
-        if ($LASTEXITCODE) { throw 'Install Go 1.24.5 or newer and rebuild.' }
-    } finally { Pop-Location }
-    foreach ($name in @('GitHub-CLI-LICENSE.txt','Go-LICENSE.txt')) { Copy-Item "skuycode/$name" $out }
+    Copy-Item 'skuycode/GitHub-CLI-LICENSE.txt' $out
     $browser = Join-Path $out 'Browser'
     New-Item -ItemType Directory -Force -Path $browser | Out-Null
     Copy-Item 'skuycode/index.json' $browser

@@ -1,4 +1,6 @@
 pub mod connect;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod connectors;
 pub mod mcp;
 pub mod model_picker;
 pub mod model_prefs;

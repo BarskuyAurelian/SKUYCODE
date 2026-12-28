@@ -71,17 +71,17 @@ export OPENCODE_RUNE_VERSION="$version"
 export OPENCODE_RUNE_BUILD_CHANNEL="${OPENCODE_RUNE_BUILD_CHANNEL:-local}"
 command -v node >/dev/null 2>&1 || die "Node.js 18+ is required (scripts/fetch-cli.mjs downloads the bundled OpenCode CLI)"
 
+case $(uname -m) in
+  x86_64) target_triple=x86_64-unknown-linux-gnu ;;
+  aarch64) target_triple=aarch64-unknown-linux-gnu ;;
+  *) die "unsupported machine $(uname -m)" ;;
+esac
+target_dir=${CARGO_TARGET_DIR:-$root/target}
 if [ "$skip_build" != 1 ]; then
   [ -z "$bin" ] || die "--bin and a build cannot be combined (use --skip-build)"
-  cargo build --locked -p opencode-desktop --profile release-quick
+  cargo build --locked -p opencode-desktop -p skuycode-connect --profile release-quick
 fi
 if [ -z "$bin" ]; then
-  case $(uname -m) in
-    x86_64) target_triple=x86_64-unknown-linux-gnu ;;
-    aarch64) target_triple=aarch64-unknown-linux-gnu ;;
-    *) die "unsupported machine $(uname -m)" ;;
-  esac
-  target_dir=${CARGO_TARGET_DIR:-$root/target}
   for candidate in "$target_dir/release-quick/opencode-desktop" "$target_dir/$target_triple/release-quick/opencode-desktop"; do
     if [ -x "$candidate" ]; then
       bin=$candidate
@@ -91,6 +91,20 @@ if [ -z "$bin" ]; then
 fi
 [ -n "$bin" ] && [ -x "$bin" ] || die "release binary not found; build it with: cargo build --locked -p opencode-desktop --profile release-quick"
 
+connect_bin=${SKUYCODE_CONNECT_BIN:-}
+if [ -z "$connect_bin" ]; then
+  for candidate in "$(dirname "$bin")/skuycode-connect" "$target_dir/release-quick/skuycode-connect" "$target_dir/$target_triple/release-quick/skuycode-connect"; do
+    if [ -x "$candidate" ]; then
+      connect_bin=$candidate
+      break
+    fi
+  done
+fi
+if [ -z "$connect_bin" ] || [ ! -x "$connect_bin" ]; then
+  die "skuycode-connect binary not found; build it with: cargo build --locked -p skuycode-connect --profile release-quick"
+fi
+
 mkdir -p "$out"
 echo "Build-SKUYCODE-Linux: packaging SKUYCODE $version from $bin"
-OPENCODE_RUNE_VERSION="$version" bash "$root/packaging/linux/package-skuycode-linux.sh" "$bin" "$out"
+OPENCODE_RUNE_VERSION="$version" SKUYCODE_CONNECT_BIN="$connect_bin" \
+  bash "$root/packaging/linux/package-skuycode-linux.sh" "$bin" "$out"

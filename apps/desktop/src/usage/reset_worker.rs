@@ -249,7 +249,7 @@ impl Console {
 }
 
 fn banner(con: &mut Console) {
-    con.line_col("  W A Z I   C O D E", ATTR_CYAN);
+    con.line_col("  S K U Y   C O D E", ATTR_CYAN);
     con.line_col("  Reset usage", ATTR_NORMAL);
     con.blank();
     con.info("  Rotating Cloudflare WARP to a fresh address and checking whether free usage is available again.");

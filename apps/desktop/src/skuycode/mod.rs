@@ -640,30 +640,11 @@ pub(crate) fn utility(s: &App, p: &Pal) -> Option<El> {
             link("Find chats", &ic::MAGNIFYING_GLASS)
                 .on_press(|s: &mut App, tx: &mut Tx| s.open_session_search(tx)),
         );
-    #[cfg(windows)]
-    {
-        bar = bar.child(
-            link("Connectors", &ic::PLUS)
-                .help("Browse integrations and choose which tools can run")
-                .on_press(|s: &mut App, tx: &mut Tx| {
-                    let started = std::env::current_exe().ok().and_then(|exe| {
-                        let dir = exe.parent()?;
-                        let mut connect = std::process::Command::new(dir.join("SKUYCODE Connect.exe"));
-                        for key in crate::dirs::ENGINE_OVERRIDES {
-                            connect.env_remove(key);
-                        }
-                        connect.envs(crate::dirs::engine_env()?)
-                            .current_dir(dir)
-                            .arg("manage")
-                            .spawn()
-                            .ok()
-                    });
-                    if started.is_none() {
-                        s.run_command("mcp.toggle", tx);
-                    }
-                }),
-        );
-    }
+    bar = bar.child(
+        link("Connectors", &ic::PLUS)
+            .help("Connect accounts, MCP servers and approve gated actions")
+            .on_press(|s: &mut App, tx: &mut Tx| s.run_command("connectors.open", tx)),
+    );
     if s.in_root_session() {
         bar = bar
             .child(

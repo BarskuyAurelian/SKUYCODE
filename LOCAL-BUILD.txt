@@ -1,4 +1,4 @@
-SKUYCODE 1.9.0   /   Build on Windows x64
+SKUYCODE 2.0.0   /   Build on Windows x64
 
 Extract the entire source ZIP to a short writable path such as C:\src\SKUYCODE.
 Keep the hidden .cargo folder and the other source files together.
@@ -6,7 +6,7 @@ Use the portable Windows ZIP instead if you don't want development tools.
 
 Install once
   Visual Studio Build Tools with Desktop development with C++ and Windows SDK
-  Git for Windows, Rust via rustup (MSVC), Go 1.24.5+, Node.js 22+
+  Git for Windows, Rust via rustup (MSVC), Node.js 22+
   Windows PowerShell 5.1 or later
 
 Run-SKUYCODE.cmd builds and launches the app. Keep internet access available.
