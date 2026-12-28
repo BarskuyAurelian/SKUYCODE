@@ -1,6 +1,8 @@
 //! Thin MCP stdio server (`SKUYCODE Connect serve`): newline-delimited JSON-RPC 2.0.
 
-use std::io::{BufRead as _, Write as _};
+use std::io::{BufRead as _, Stdout, Write as _};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
@@ -10,13 +12,17 @@ use crate::tools::{self, ToolKind, ToolSpec};
 use crate::{actions, apis, approval};
 
 pub const APPROVAL_TIMEOUT: Duration = Duration::from_secs(120);
+const TOOL_WATCH_INTERVAL: Duration = Duration::from_millis(350);
+const INSTRUCTIONS: &str = "SKUYCODE Connect provides native connector tools for GitHub, Gmail, Google Drive, Google Calendar, Notion, Linear, Slack and Figma. For Gmail, Google Drive and Google Calendar requests, use the gmail_*, drive_* and calendar_* tools directly instead of a browser skill or web browser. Read tools run without approval after the service is connected; write tools require SKUYCODE's in-app approval.";
 
 /// Runs the stdio server until stdin closes.
 pub fn serve() {
+    let out = Arc::new(Mutex::new(std::io::stdout()));
+    let initialized = Arc::new(AtomicBool::new(false));
+    let previous = StateV2::load().ok().map(|state| tool_signature(&state));
+    spawn_tool_watcher(Arc::clone(&out), Arc::clone(&initialized), previous);
     let stdin = std::io::stdin();
-    let stdout = std::io::stdout();
     let mut reader = stdin.lock();
-    let mut writer = stdout.lock();
     let mut line = String::new();
     loop {
         line.clear();
@@ -31,10 +37,9 @@ pub fn serve() {
         }
         let Ok(message) = serde_json::from_str::<Value>(trimmed) else {
             let err = json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": "Parse error" } });
-            if writeln!(writer, "{err}").is_err() {
+            if !write_message(&out, &err) {
                 break;
             }
-            drop(writer.flush());
             continue;
         };
         let id = message.get("id").cloned().filter(|v| !v.is_null());
@@ -54,8 +59,9 @@ pub fn serve() {
                     "id": id,
                     "result": {
                         "protocolVersion": version,
-                        "capabilities": { "tools": {} },
+                        "capabilities": { "tools": { "listChanged": true } },
                         "serverInfo": { "name": "SKUYCODE Connect", "version": crate::VERSION },
+                        "instructions": INSTRUCTIONS,
                     }
                 })
             }
@@ -82,11 +88,59 @@ pub fn serve() {
             }
             _ => json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": "Unknown method" } }),
         };
-        if writeln!(writer, "{response}").is_err() {
+        if !write_message(&out, &response) {
             break;
         }
-        drop(writer.flush());
+        if method == "initialize" {
+            initialized.store(true, Ordering::Release);
+        }
     }
+}
+
+fn write_message(out: &Mutex<Stdout>, value: &Value) -> bool {
+    let Ok(mut writer) = out.lock() else { return false };
+    if writeln!(&mut *writer, "{value}").is_err() {
+        return false;
+    }
+    writer.flush().is_ok()
+}
+
+/// Tool names currently advertised by `tools/list`; connections and read switches change it.
+fn tool_signature(state: &StateV2) -> Vec<bool> {
+    tools::CATALOG
+        .iter()
+        .map(|spec| {
+            let id = spec.provider.id();
+            state.is_connected(id)
+                && (spec.kind == ToolKind::Write || state.read_tool_enabled(id, spec.name))
+        })
+        .collect()
+}
+
+/// Watches `state.json` and tells the OpenCode server to refresh MCP tools when accounts connect,
+/// disconnect, or read-tool switches change. Without this, tools connected after the server first
+/// listed MCP tools stay invisible to the model until the app restarts.
+fn spawn_tool_watcher(out: Arc<Mutex<Stdout>>, initialized: Arc<AtomicBool>, mut previous: Option<Vec<bool>>) {
+    let spawned = std::thread::Builder::new()
+        .name("skuycode-connect-tools".to_owned())
+        .spawn(move || loop {
+            std::thread::sleep(TOOL_WATCH_INTERVAL);
+            let Ok(state) = StateV2::load() else { continue };
+            let next = tool_signature(&state);
+            if previous.as_ref() == Some(&next) {
+                continue;
+            }
+            let had_previous = previous.is_some();
+            previous = Some(next);
+            if !had_previous || !initialized.load(Ordering::Acquire) {
+                continue;
+            }
+            let note = json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" });
+            if !write_message(&out, &note) {
+                break;
+            }
+        });
+    drop(spawned);
 }
 
 fn schema_for(spec: &ToolSpec) -> Value {
