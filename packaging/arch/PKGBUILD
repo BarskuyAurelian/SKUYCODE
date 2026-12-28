@@ -39,9 +39,8 @@ provides=('skuycode')
 conflicts=('skuycode-bin' 'skuycode-git')
 options=('!strip' '!debug')
 source=("skuycode-${pkgver}.tar.zst::${url}/releases/download/v${pkgver}/SKUYCODE-${pkgver}-linux-x64.tar.zst")
-# SHA-256 of SKUYCODE-2.0.0-linux-x64.tar.zst from SHA256SUMS on the v2.0.0 release.
-# (Updated when the 2.0.0 Linux tarball is built; replace before tagging v2.0.0.)
-sha256sums=('SKIP')
+# SHA-256 of SKUYCODE-2.0.0-linux-x64.tar.zst from the 2.0.0 Linux build SHA256SUMS.
+sha256sums=('13bfeb1b48d9321e2789f72060212334c5d3fb6baa2d323740b0de5ee3a3b0fa')
 
 package() {
   # The release tarball holds `bin/` and `share/` at its root (an XDG prefix for ~/.local, or the
