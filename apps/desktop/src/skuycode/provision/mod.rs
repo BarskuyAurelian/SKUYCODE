@@ -45,6 +45,7 @@ fn prepare(engine: &Path) {
     if let Err(err) = skills::seed(engine) {
         eprintln!("skuycode: bundled skills: {err}");
     }
+    mcp::refresh(engine);
     merge_defaults(engine);
 }
 

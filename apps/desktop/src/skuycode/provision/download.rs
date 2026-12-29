@@ -50,6 +50,28 @@ fn content_length(response: &ureq::http::Response<ureq::Body>) -> Option<u64> {
         .ok()
 }
 
+/// Sends an authenticated POST to a loopback helper endpoint (the browse relay's `/shutdown`)
+/// with a short timeout so maintenance never stalls the provisioning thread.
+pub(super) fn post_local(url: &str, bearer: &str) -> Result<(), String> {
+    const LOCAL_TIMEOUT: Duration = Duration::from_secs(3);
+    let config = net_trust::with_external_buffers(net_trust::agent_config())
+        .timeout_connect(Some(LOCAL_TIMEOUT))
+        .timeout_recv_response(Some(LOCAL_TIMEOUT))
+        .timeout_recv_body(Some(LOCAL_TIMEOUT))
+        .build();
+    let agent = net_trust::build_agent(config);
+    let response = agent
+        .post(url)
+        .header("Authorization", &format!("Bearer {bearer}"))
+        .send_empty()
+        .map_err(|err| format!("POST {url}: {err}"))?;
+    let status = response.status().as_u16();
+    if !(200..300).contains(&status) {
+        return Err(format!("POST {url}: HTTP {status}"));
+    }
+    Ok(())
+}
+
 /// Fetches a small document (a release manifest) into memory with a hard size cap.
 pub(super) fn fetch_bytes(url: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
     let mut response = get(url)?;

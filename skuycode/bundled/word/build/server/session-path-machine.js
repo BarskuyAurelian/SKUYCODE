@@ -65,6 +65,7 @@ export class SessionPathMachine {
             this._currentPath = "idle";
             this._log("warn", "Streaming watchdog timed out → idle");
         }, STREAMING_WATCHDOG_MS);
+        this._streamingWatchdog.unref?.();
     }
     _stopWatchdog() {
         if (this._streamingWatchdog !== null) {

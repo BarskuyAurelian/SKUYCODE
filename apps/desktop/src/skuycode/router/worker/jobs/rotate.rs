@@ -191,37 +191,53 @@ pub(crate) fn warp_rotate(prefs: &Prefs, step: &dyn Fn(Msg)) -> Outcome {
         };
     }
     let route = Route::Proxy(port);
-    let before = match probe_route(route.clone(), Instant::now() + Duration::from_secs(8), Duration::from_secs(3)) {
-        Ok(trace) if trace.is_warp() => trace.ip,
+    let current = probe_route(route.clone(), Instant::now() + WARP_VERIFY_BUDGET, WARP_VERIFY_EACH).ok();
+    let before = match &current {
+        Some(trace) if trace.is_warp() => trace.ip.clone(),
         _ => String::new(),
     };
-    step_text(step, "Checking free usage on the current address…");
     let current_exit = if before.is_empty() {
         format!("warp:{port}")
     } else {
         before.clone()
     };
-    if usage_probe::confirm_usage(&probe, route.clone(), &current_exit, &mut |line| step_text(step, line)) == Usage::Works {
-        purge_free_identity_note(step);
-        rotation_guard::clear();
-        // Recovery returns a winning WARP exit with `enable_routing = true`, so keep the
-        // trusted-network switches off and report them for persistence.
-        return Outcome {
-            ok: true,
-            summary: format!(
-                "Free usage already works on the current address{}. No rotation was needed.",
-                if before.is_empty() { String::new() } else { format!(" ({before})") }
-            ),
-            report: Some(collect_report(Some(&cli), port)),
-            restart_engine: false,
-            enable_routing: false,
-            trusted_changed: trusted,
-        };
+    // Only run the expensive CLI usage matrix on a WARP exit that already passed the trace
+    // health/latency check; a dead or slow exit goes straight to a fresh registration.
+    let current_fast = current.as_ref().is_some_and(Trace::is_fast_warp);
+    if current_fast {
+        step_text(step, "Checking free usage on the current address…");
+        if usage_probe::confirm_usage(&probe, route.clone(), &current_exit, &mut |line| step_text(step, line)) == Usage::Works {
+            purge_free_identity_note(step);
+            rotation_guard::clear();
+            route_proxy_set_warp(port);
+            // Recovery returns a winning WARP exit with `enable_routing = true`, so keep the
+            // trusted-network switches off and report them for persistence.
+            return Outcome {
+                ok: true,
+                summary: format!(
+                    "Free usage already works on the current address{}. No rotation was needed.",
+                    if before.is_empty() { String::new() } else { format!(" ({before})") }
+                ),
+                report: Some(collect_report_verdict(
+                    Some(&cli),
+                    port,
+                    &Verdict { trace: current.clone().unwrap_or_default(), detail: String::new() },
+                )),
+                restart_engine: false,
+                enable_routing: false,
+                trusted_changed: trusted,
+            };
+        }
+    } else {
+        step_text(step, "The current WARP exit did not answer correctly and quickly; rotating to a fresh registration…");
     }
+    // Fail closed at the fixed local proxy while WARP disconnects for the fresh registration.
+    route_proxy_clear();
     match rotate_warp_exit(&cli, port, &probe, &before, step) {
         Ok(rotated) => {
             purge_free_identity_note(step);
             rotation_guard::clear();
+            route_proxy_set_warp(port);
             Outcome {
                 ok: true,
                 summary: format!(
@@ -229,7 +245,7 @@ pub(crate) fn warp_rotate(prefs: &Prefs, step: &dyn Fn(Msg)) -> Outcome {
                     rotated.ip, rotated.previous
                 ),
                 report: Some(collect_report(Some(&cli), port)),
-                restart_engine: true,
+                restart_engine: false,
                 enable_routing: false,
                 trusted_changed: trusted,
             }
@@ -238,9 +254,17 @@ pub(crate) fn warp_rotate(prefs: &Prefs, step: &dyn Fn(Msg)) -> Outcome {
             // A failed rotation may have left WARP disconnected or without a healthy tunnel. Restore
             // a working proxy so routing keeps going; the next automatic attempt can rotate again.
             step_text(step, "Rotation failed — restoring the WARP proxy…");
-            let _ = restore_warp_route(&cli, port);
+            let report = match restore_warp_route_checked(&cli, port) {
+                Ok((restored, verdict)) => {
+                    route_proxy_set_warp(restored);
+                    collect_report_verdict(Some(&cli), restored, &verdict)
+                }
+                Err(restore_err) => {
+                    route_proxy_clear();
+                    collect_report_error(Some(&cli), port, &restore_err)
+                }
+            };
             let trusted_changed = keep_or_restore_trusted(&cli, trusted, prefs.enabled);
-            let report = collect_report(Some(&cli), port);
             let extra = if err.extra.is_empty() && !report.tunnel_ok {
                 WARP_TUNNEL_GUIDANCE.to_owned()
             } else {
@@ -291,9 +315,10 @@ pub(crate) fn job_repair(prefs: Prefs, step: &dyn Fn(Msg)) -> Outcome {
     let trusted = unblock_trusted_warp(&cli);
     step_text(step, "Restarting the Cloudflare WARP service…");
     match repair_warp_route(&cli, port) {
-        Ok(repaired_port) => {
-            let report = collect_report(Some(&cli), repaired_port);
+        Ok((repaired_port, verdict)) => {
+            let report = collect_report_verdict(Some(&cli), repaired_port, &verdict);
             if report.tunnel_ok {
+                route_proxy_set_warp(repaired_port);
                 let trusted_changed = keep_or_restore_trusted(&cli, trusted, prefs.enabled);
                 return Outcome {
                     ok: true,
@@ -302,11 +327,12 @@ pub(crate) fn job_repair(prefs: Prefs, step: &dyn Fn(Msg)) -> Outcome {
                         report.ip
                     ),
                     report: Some(report),
-                    restart_engine: prefs.enabled,
+                    restart_engine: false,
                     enable_routing: false,
                     trusted_changed,
                 };
             }
+            route_proxy_clear();
             restore_trusted_warp(&cli, trusted);
             let why = if report.detail.is_empty() {
                 format!("the tunnel on 127.0.0.1:{repaired_port} is still not healthy")
@@ -380,6 +406,7 @@ pub(crate) fn warp_enable(prefs: &Prefs, step: &dyn Fn(Msg)) -> Outcome {
         if report.tunnel_ok {
             match confirm_free_warp_exit(&cli, port, &report, step) {
                 Ok(free) => {
+                    route_proxy_set_warp(port);
                     if let Some(was) = &free.rotated_from {
                         let report = collect_report(Some(&cli), port);
                         return Outcome {
@@ -389,7 +416,7 @@ pub(crate) fn warp_enable(prefs: &Prefs, step: &dyn Fn(Msg)) -> Outcome {
                                 free.ip
                             ),
                             report: Some(report),
-                            restart_engine: true,
+                            restart_engine: !prefs.enabled,
                             enable_routing: true,
                             trusted_changed: trusted,
                         };
@@ -401,7 +428,7 @@ pub(crate) fn warp_enable(prefs: &Prefs, step: &dyn Fn(Msg)) -> Outcome {
                             report.port, free.ip
                         ),
                         report: Some(report),
-                        restart_engine: true,
+                        restart_engine: !prefs.enabled,
                         enable_routing: true,
                         trusted_changed: trusted,
                     };
@@ -410,9 +437,17 @@ pub(crate) fn warp_enable(prefs: &Prefs, step: &dyn Fn(Msg)) -> Outcome {
                     if err.attempted_registration {
                         pause_rotation_after_failure(&err.failure);
                     }
-                    let _ = restore_warp_route(&cli, port);
-                    let report = collect_report(Some(&cli), port);
                     restore_trusted_warp(&cli, trusted);
+                    let report = match restore_warp_route_checked(&cli, port) {
+                        Ok((restored, verdict)) => {
+                            route_proxy_set_warp(restored);
+                            collect_report_verdict(Some(&cli), restored, &verdict)
+                        }
+                        Err(restore_err) => {
+                            route_proxy_clear();
+                            collect_report_error(Some(&cli), port, &restore_err)
+                        }
+                    };
                     let extra = if err.extra.is_empty() && !report.tunnel_ok {
                         WARP_TUNNEL_GUIDANCE.to_owned()
                     } else {
@@ -434,9 +469,9 @@ pub(crate) fn warp_enable(prefs: &Prefs, step: &dyn Fn(Msg)) -> Outcome {
         }
     }
     restore_trusted_warp(&cli, trusted);
-    // Leave WARP in as healthy a state as possible for the next attempt.
-    let _ = restore_warp_route(&cli, port);
-    let report = collect_report(Some(&cli), port);
+    // verify_warp_route already checked the route (with one bounded reconnect when unhealthy);
+    // reuse its verdict instead of probing the confirmed bad/slow route again.
+    let report = collect_report_verdict(Some(&cli), port, &verdict);
     let head = if report.connected {
         format!(
             "Routing was not turned on. Cloudflare WARP connected, but traffic did not pass through 127.0.0.1:{port}."

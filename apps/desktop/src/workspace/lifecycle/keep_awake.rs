@@ -19,6 +19,8 @@
 
 use opencode_kernel::Slot;
 
+use crate::App;
+
 pub static KEEP_AWAKE: Slot<ActivityKeepAwake> = Slot::new();
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -136,6 +138,12 @@ mod imp {
         stamp: Cell<Option<KeepAwakeStamp>>,
     }
 
+    /// Shared read-only active-session / stream / browser-RPC predicate. Used to defer automatic
+    /// route recovery and engine restarts while remote work is still live.
+    pub fn active_work(s: &App) -> bool {
+        has_active_work(s, is_live_untracked(s))
+    }
+
     /// Synchronizes this window's system-only keep-awake / App Nap assertion against active
     /// sessions (active and parked servers) and active browser RPC work. O(1) stamp-gated on quiet
     /// frames; never triggers a UI redraw or bumps `Tracked` mutation epochs.
@@ -195,6 +203,13 @@ mod imp {
 
     pub fn poll(_: &mut App) -> bool { false }
     pub fn on_close(_: &mut App) {}
+    pub fn active_work(_: &App) -> bool { false }
 }
 
 pub use imp::{ActivityKeepAwake, on_close, poll};
+
+/// Whether any live session, queued start, pending request, inbox steering/compaction, parked
+/// active work or browser RPC command is currently running.
+pub(crate) fn has_active_work(s: &App) -> bool {
+    imp::active_work(s)
+}

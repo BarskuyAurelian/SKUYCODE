@@ -19,6 +19,7 @@ export class ProcessMonitor {
         this._alive = true;
         this._check();
         this._timer = setInterval(() => this._check(), this._intervalMs);
+        this._timer.unref?.();
     }
     stop() {
         if (this._timer) {

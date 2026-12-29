@@ -51,6 +51,18 @@ pub(super) fn setup(engine: &Path) {
     let _ = engine;
 }
 
+/// Refreshes the bundled Word MCP build before the engine can spawn it, without reinstalling
+/// `node_modules`. Existing installs already have the `word` server in `opencode.json`, so
+/// `setup_word` alone would leave them running the old bundled lifecycle code.
+pub(super) fn refresh(engine: &Path) {
+    #[cfg(windows)]
+    if let Err(err) = refresh_word_bundle(engine) {
+        eprintln!("skuycode: word MCP refresh: {err}");
+    }
+    #[cfg(not(windows))]
+    let _ = engine;
+}
+
 fn allowed_roots() -> String {
     let home = crate::dirs::home();
     if !home.is_empty() {
@@ -126,14 +138,25 @@ fn office_entry(engine: &Path) -> Value {
 
 #[cfg(windows)]
 fn setup_word(engine: &Path) -> Result<(), String> {
-    if config::has_server(engine, "word")? {
-        return Ok(());
-    }
     if !word_ready(engine) {
         install_word(engine)?;
+    } else {
+        refresh_word_bundle(engine)?;
     }
-    config::merge_servers(engine, &[("word", word_entry(engine))])?;
+    if !config::has_server(engine, "word")? {
+        config::merge_servers(engine, &[("word", word_entry(engine))])?;
+    }
     Ok(())
+}
+
+#[cfg(windows)]
+fn refresh_word_bundle(engine: &Path) -> Result<(), String> {
+    if !word_ready(engine) {
+        return Ok(());
+    }
+    let bundle =
+        super::bundle_dir("word").ok_or_else(|| "bundled Word MCP server was not found beside the app".to_owned())?;
+    super::copy_tree_overwrite(&bundle, &word_dir(engine))
 }
 
 #[cfg(windows)]

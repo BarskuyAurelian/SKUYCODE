@@ -225,6 +225,15 @@ pub(super) fn poll(s: &mut App, _now: f64, tx: &mut Tx) -> bool {
                             }
                         }
                     }
+                    // Keep the stable local proxy's upstream generation in sync with the verified
+                    // route. An enabled but unverified route fails closed inside the proxy.
+                    if !state.prefs.enabled {
+                        route_proxy_clear();
+                    } else if state.proxy_alive == Some(true) {
+                        route_proxy_set_warp(state.prefs.port);
+                    } else if state.proxy_alive == Some(false) {
+                        route_proxy_clear();
+                    }
                     let auto_continue = if outcome.ok && was_rotate && auto_rotate {
                         (auto_hold, held_session)
                     } else {
@@ -251,16 +260,21 @@ pub(super) fn poll(s: &mut App, _now: f64, tx: &mut Tx) -> bool {
                     }
                 }
                 if restart {
-                    if restart_engine(s) {
-                        toast_say(
-                            s,
-                            "SkuyRouter",
-                            if deactivate {
-                                "Routing off. Restarting the local engine to go direct."
-                            } else {
-                                "Restarting the local engine so new requests use the new route."
-                            },
+                    let message = if deactivate {
+                        "Routing off. Restarting the local engine to go direct."
+                    } else {
+                        "Restarting the local engine so new requests use the new route."
+                    };
+                    if crate::keep_awake::has_active_work(s) {
+                        let state = s.kernel.slots.get_mut(&STATE);
+                        state.pending_restart = PendingRestart::Deferred { message: message.to_owned() };
+                        push_line(
+                            state,
+                            "Engine restart deferred while sessions or streams are active.".into(),
                         );
+                        changed = true;
+                    } else if restart_engine_now() {
+                        toast_say(s, "SkuyRouter", message);
                     } else {
                         toast_say(s, "SkuyRouter", "Restart SKUYCODE to apply the new route to the local engine.");
                     }
@@ -315,6 +329,7 @@ pub(super) fn poll(s: &mut App, _now: f64, tx: &mut Tx) -> bool {
         if state.prefs.enabled {
             let backend = state.prefs.backend;
             if alive {
+                route_proxy_set_warp(state.prefs.port);
                 if !state.mode.is_on() {
                     step_mode(state, ModeEvent::Verified { backend, at: now });
                     changed = true;
@@ -323,6 +338,7 @@ pub(super) fn poll(s: &mut App, _now: f64, tx: &mut Tx) -> bool {
                     save_prefs(&state.prefs);
                 }
             } else {
+                route_proxy_clear();
                 let reason = format!(
                     "The {} route is not reachable (it did not pass a real trace). SkuyRouter is failing closed so the engine does not go direct. Check the route or press Reconnect.",
                     backend.label()
@@ -421,6 +437,10 @@ pub(super) fn poll(s: &mut App, _now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     let cooldown_active = s.kernel.slots.get(&STATE).cooldown.is_some();
+    // Automatic recovery rotates the route and may restart the engine to inject routing into a
+    // direct engine. Never do that while a live session, stream, or browser RPC is running:
+    // defer until the work settles instead of disconnecting it.
+    let active_work = crate::keep_awake::has_active_work(s);
     let due = {
         let state = s.kernel.slots.get(&STATE);
         let elapsed = now.saturating_sub(state.last_auto_ms);
@@ -446,6 +466,7 @@ pub(super) fn poll(s: &mut App, _now: f64, tx: &mut Tx) -> bool {
             && matches!(state.phase, Phase::Idle)
             && wants_recovery
             && !cooldown_active
+            && !active_work
             && elapsed >= gap
             && budget_ok
     };
@@ -479,6 +500,28 @@ pub(super) fn poll(s: &mut App, _now: f64, tx: &mut Tx) -> bool {
     };
     if let Some(wait) = wake_ms {
         tx.wake_after(Duration::from_millis(wait as u64));
+    }
+    let pending_restart = {
+        let state = s.kernel.slots.get(&STATE);
+        match &state.pending_restart {
+            PendingRestart::None => None,
+            PendingRestart::Deferred { message } => {
+                Some((message.clone(), matches!(state.phase, Phase::Idle)))
+            }
+        }
+    };
+    if let Some((message, idle)) = pending_restart {
+        if idle && !crate::keep_awake::has_active_work(s) {
+            s.kernel.slots.get_mut(&STATE).pending_restart = PendingRestart::None;
+            if restart_engine_now() {
+                toast_say(s, "SkuyRouter", &message);
+            } else {
+                toast_say(s, "SkuyRouter", "Restart SKUYCODE to apply the new route to the local engine.");
+            }
+            changed = true;
+        } else {
+            tx.wake_after(Duration::from_millis(500));
+        }
     }
     changed
 }

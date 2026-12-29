@@ -161,6 +161,7 @@ fn build_system_json(app: &App) -> Value {
             "theme": theme,
         },
         "runtimeFlags": allowlisted_env(),
+        "eventLoop": super::diag_extra::event_loop_json(),
     })
 }
 
@@ -491,6 +492,7 @@ fn build_servers_json(app: &App) -> Value {
                 "signedOut": signed_out,
                 "status": status,
                 "version": server_version,
+                "link": super::diag_extra::server_link(app, key.as_str()),
             })
         })
         .collect();
@@ -504,6 +506,7 @@ fn build_servers_json(app: &App) -> Value {
         "remoteCount": remote_count,
         "pluginServerCount": plugin_server_count,
         "servers": servers,
+        "router": super::diag_extra::router_json(),
     })
 }
 
@@ -742,6 +745,8 @@ fn build_crash_json(
         "source": source,
         "recordKind": record_kind,
         "lastFaultLogPresent": last_fault_present,
+        "faultLog": super::diag_extra::fault_log(logs_dir),
+        "eventLoop": super::diag_extra::event_loop_json(),
         "liveCurrentProcess": live_current,
         "previousExit": previous_exit,
     })

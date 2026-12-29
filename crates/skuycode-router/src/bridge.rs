@@ -8,23 +8,172 @@
 
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
 use std::thread;
 use std::time::Duration;
 
 const MAX_HEAD: usize = 64 * 1024;
 /// Upstream TCP connect timeout for one relayed request.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
-/// Client read/write and SOCKS5 upstream handshake timeout for one relayed request.
+/// Client read/write and upstream handshake timeout for one relayed request.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const RELAY_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
-struct Upstream {
+#[derive(Clone)]
+struct SocksUpstream {
     host: String,
     port: u16,
     username: Option<String>,
     password: Option<String>,
+}
+
+#[derive(Clone)]
+enum ProxyTarget {
+    Socks(SocksUpstream),
+    Http { host: String, port: u16 },
+}
+
+/// A stable loopback HTTP proxy whose upstream target can be swapped in place.
+///
+/// The bundled engine is given this one `http://127.0.0.1:<port>` URL and keeps it across
+/// Cloudflare WARP rotations. [`set_http_upstream`](Self::set_http_upstream) moves new
+/// connections to a fresh upstream generation without restarting the engine or tunnel;
+/// [`clear_upstream`](Self::clear_upstream) fails new connections closed with HTTP 502 so
+/// traffic never leaks direct while no healthy route exists.
+pub struct FixedProxy {
+    port: u16,
+    local: SocketAddr,
+    stop: Arc<AtomicBool>,
+    target: Arc<RwLock<Option<ProxyTarget>>>,
+    generation: Arc<AtomicU64>,
+}
+
+impl FixedProxy {
+    /// Starts a stable loopback proxy on `127.0.0.1:port` (0 picks an ephemeral port). It starts
+    /// with no upstream target, so new requests fail closed until an upstream is set.
+    pub fn start(port: u16) -> Result<Self, String> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+            .map_err(|err| format!("could not bind the local router proxy on 127.0.0.1:{port}: {err}"))?;
+        let local = listener
+            .local_addr()
+            .map_err(|err| format!("could not read the local router proxy address: {err}"))?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_thread = Arc::clone(&stop);
+        let target: Arc<RwLock<Option<ProxyTarget>>> = Arc::new(RwLock::new(None));
+        let target_thread = Arc::clone(&target);
+        let generation = Arc::new(AtomicU64::new(0));
+        thread::Builder::new()
+            .name("skuycode-router-fixed".into())
+            .spawn(move || {
+                while !stop_thread.load(Ordering::Relaxed) {
+                    match listener.accept() {
+                        Ok((stream, _)) => {
+                            if stop_thread.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            let _ = stream.set_nonblocking(false);
+                            let current = target_thread
+                                .read()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .clone();
+                            let _ = thread::Builder::new()
+                                .name("skuycode-router-fixed-conn".into())
+                                .spawn(move || match current {
+                                    Some(current) => {
+                                        let _ = handle_client(stream, current);
+                                    }
+                                    None => {
+                                        let mut stream = stream;
+                                        let _ = write_error(
+                                            &mut stream,
+                                            502,
+                                            "Bad Gateway",
+                                            "SkuyRouter has no healthy upstream route",
+                                        );
+                                    }
+                                });
+                        }
+                        Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+                        Err(_) => thread::sleep(Duration::from_millis(10)),
+                    }
+                }
+            })
+            .map_err(|err| format!("could not start the local router proxy thread: {err}"))?;
+        Ok(Self { port: local.port(), local, stop, target, generation })
+    }
+
+    /// Points new connections at a loopback HTTP upstream proxy (Cloudflare WARP local proxy).
+    /// Returns the new upstream generation counter.
+    pub fn set_http_upstream(&self, host: &str, port: u16) -> u64 {
+        let host = host.trim();
+        let host = if host.is_empty() { "127.0.0.1" } else { host };
+        *self.target.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ProxyTarget::Http {
+            host: host.to_owned(),
+            port,
+        });
+        self.generation.fetch_add(1, Ordering::Release) + 1
+    }
+
+    /// Points new connections at an upstream SOCKS5 proxy. Returns the generation counter.
+    pub fn set_socks_upstream(
+        &self,
+        host: &str,
+        port: u16,
+        username: Option<&str>,
+        password: Option<&str>,
+    ) -> u64 {
+        *self.target.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ProxyTarget::Socks(
+            SocksUpstream {
+                host: host.trim().to_owned(),
+                port,
+                username: username.filter(|u| !u.is_empty()).map(str::to_owned),
+                password: password.map(str::to_owned),
+            },
+        ));
+        self.generation.fetch_add(1, Ordering::Release) + 1
+    }
+
+    /// Removes the upstream target so new connections fail closed with HTTP 502.
+    pub fn clear_upstream(&self) -> u64 {
+        *self.target.write().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        self.generation.fetch_add(1, Ordering::Release) + 1
+    }
+
+    /// Whether an upstream target is currently installed.
+    pub fn has_upstream(&self) -> bool {
+        self.target
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
+    }
+
+    /// Monotonic generation counter; bumps on every upstream swap or clear.
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    /// The loopback port the proxy listens on.
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    /// The loopback address the proxy listens on.
+    pub fn local_addr(&self) -> SocketAddr {
+        self.local
+    }
+
+    /// Whether the accept loop is still running.
+    pub fn is_running(&self) -> bool {
+        !self.stop.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for FixedProxy {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        let _ = TcpStream::connect_timeout(&self.local, Duration::from_millis(200));
+    }
 }
 
 /// A running loopback HTTP-to-SOCKS5 bridge. Dropping it stops its accept loop.
@@ -54,12 +203,12 @@ impl SocksBridge {
             .map_err(|err| format!("could not read the local bridge address: {err}"))?;
         let stop = Arc::new(AtomicBool::new(false));
         let stop_thread = Arc::clone(&stop);
-        let upstream = Arc::new(Upstream {
+        let upstream = Arc::new(ProxyTarget::Socks(SocksUpstream {
             host: host.to_owned(),
             port,
             username: username.filter(|u| !u.is_empty()).map(str::to_owned),
             password: password.map(str::to_owned),
-        });
+        }));
         // Blocking accept so an idle bridge wakes no thread. Dropping the bridge sets `stop` and
         // connects to the loopback port once to wake the accept loop so it exits promptly.
         thread::Builder::new()
@@ -78,7 +227,7 @@ impl SocksBridge {
                             let _ = thread::Builder::new()
                                 .name("skuycode-router-bridge-conn".into())
                                 .spawn(move || {
-                                    let _ = handle_client(stream, &upstream);
+                                    let _ = handle_client(stream, (*upstream).clone());
                                 });
                         }
                         Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
@@ -114,7 +263,7 @@ impl Drop for SocksBridge {
     }
 }
 
-fn handle_client(mut client: TcpStream, upstream: &Upstream) -> io::Result<()> {
+fn handle_client(mut client: TcpStream, upstream: ProxyTarget) -> io::Result<()> {
     let _ = client.set_read_timeout(Some(HANDSHAKE_TIMEOUT));
     let _ = client.set_write_timeout(Some(HANDSHAKE_TIMEOUT));
     let Some((head, rest)) = read_head(&mut client)? else {
@@ -135,13 +284,22 @@ fn handle_client(mut client: TcpStream, upstream: &Upstream) -> io::Result<()> {
         let Some((host, port)) = parse_host_port(target, 443) else {
             return write_error(&mut client, 400, "Bad Request", "CONNECT target must be host:port");
         };
-        let mut remote = match socks_connect(upstream, &host, port) {
-            Ok(stream) => stream,
+        let opened = match &upstream {
+            ProxyTarget::Socks(socks) => socks_connect(socks, &host, port).map(|stream| (stream, Vec::new())),
+            ProxyTarget::Http { host: proxy_host, port: proxy_port } => {
+                open_http_connect(proxy_host, *proxy_port, &host, port)
+            }
+        };
+        let (mut remote, pending) = match opened {
+            Ok(opened) => opened,
             Err(reason) => return write_error(&mut client, 502, "Bad Gateway", &reason),
         };
         let _ = client.set_read_timeout(None);
         let _ = client.set_write_timeout(None);
         client.write_all(b"HTTP/1.1 200 Connection Established\r\nProxy-Agent: skuycode-router-bridge\r\n\r\n")?;
+        if !pending.is_empty() {
+            client.write_all(&pending)?;
+        }
         if !rest.is_empty() {
             remote.write_all(&rest)?;
         }
@@ -157,14 +315,22 @@ fn handle_client(mut client: TcpStream, upstream: &Upstream) -> io::Result<()> {
             "plain HTTP proxy requests must use an absolute http:// URL",
         );
     };
-    let mut remote = match socks_connect(upstream, &host, port) {
-        Ok(stream) => stream,
-        Err(reason) => return write_error(&mut client, 502, "Bad Gateway", &reason),
+    let (mut remote, form_target) = match &upstream {
+        ProxyTarget::Socks(socks) => match socks_connect(socks, &host, port) {
+            Ok(stream) => (stream, origin.as_str()),
+            Err(reason) => return write_error(&mut client, 502, "Bad Gateway", &reason),
+        },
+        ProxyTarget::Http { host: proxy_host, port: proxy_port } => {
+            match connect_proxy(proxy_host, *proxy_port, "HTTP proxy") {
+                Ok(stream) => (stream, target),
+                Err(reason) => return write_error(&mut client, 502, "Bad Gateway", &reason),
+            }
+        }
     };
     let mut rebuilt = String::with_capacity(head.len() + 32);
     rebuilt.push_str(method);
     rebuilt.push(' ');
-    rebuilt.push_str(&origin);
+    rebuilt.push_str(form_target);
     rebuilt.push(' ');
     rebuilt.push_str(version);
     rebuilt.push_str("\r\n");
@@ -191,6 +357,37 @@ fn handle_client(mut client: TcpStream, upstream: &Upstream) -> io::Result<()> {
     }
     relay(client, remote);
     Ok(())
+}
+
+/// Opens a `CONNECT` tunnel through an upstream HTTP proxy (Cloudflare WARP's local proxy),
+/// returning the connected stream and any bytes the upstream already sent after its response head.
+fn open_http_connect(
+    proxy_host: &str,
+    proxy_port: u16,
+    host: &str,
+    port: u16,
+) -> Result<(TcpStream, Vec<u8>), String> {
+    let mut stream = connect_proxy(proxy_host, proxy_port, "HTTP proxy")?;
+    let _ = stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT));
+    let request = format!(
+        "CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\nProxy-Connection: Keep-Alive\r\n\r\n"
+    );
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|err| format!("HTTP proxy failed while requesting the tunnel: {err}"))?;
+    let head = read_head(&mut stream)
+        .map_err(|err| format!("HTTP proxy failed while reading the tunnel reply: {err}"))?
+        .ok_or_else(|| "HTTP proxy closed the connection before answering CONNECT".to_owned())?;
+    let text = String::from_utf8_lossy(&head.0);
+    let status_line = text.lines().next().unwrap_or("");
+    let status = status_line.split_whitespace().nth(1).unwrap_or("");
+    if status != "200" {
+        return Err(format!("HTTP proxy refused the tunnel (HTTP {})", if status.is_empty() { "?" } else { status }));
+    }
+    let _ = stream.set_read_timeout(None);
+    let _ = stream.set_write_timeout(None);
+    Ok((stream, head.1))
 }
 
 fn relay(client: TcpStream, remote: TcpStream) {
@@ -251,7 +448,11 @@ fn write_error(client: &mut TcpStream, code: u16, reason: &str, message: &str) -
         "HTTP/1.1 {code} {reason}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{clean}",
         clean.len()
     )?;
-    client.flush()
+    client.flush()?;
+    // On Windows closing a socket right after a short error reply can reset the connection
+    // before the peer reads the body; finish the write side first so fail-closed 502s arrive whole.
+    let _ = client.shutdown(Shutdown::Write);
+    Ok(())
 }
 
 /// Reads bytes from a stream until `want` bytes are collected; returns a user-facing error.
@@ -263,13 +464,13 @@ fn read_exact(stream: &mut TcpStream, want: usize, what: &str) -> Result<Vec<u8>
     Ok(buf)
 }
 
-fn connect_upstream(host: &str, port: u16) -> Result<TcpStream, String> {
+fn connect_proxy(host: &str, port: u16, label: &str) -> Result<TcpStream, String> {
     let addrs: Vec<SocketAddr> = (host, port)
         .to_socket_addrs()
-        .map_err(|err| format!("could not resolve SOCKS5 proxy host '{host}': {err}"))?
+        .map_err(|err| format!("could not resolve {label} host '{host}': {err}"))?
         .collect();
     if addrs.is_empty() {
-        return Err(format!("SOCKS5 proxy host '{host}' did not resolve to an address"));
+        return Err(format!("{label} host '{host}' did not resolve to an address"));
     }
     let mut last_error = String::new();
     for addr in addrs {
@@ -278,12 +479,12 @@ fn connect_upstream(host: &str, port: u16) -> Result<TcpStream, String> {
             Err(err) => last_error = format!("{addr}: {err}"),
         }
     }
-    Err(format!("could not connect to the SOCKS5 proxy at {host}:{port} ({last_error})"))
+    Err(format!("could not connect to the {label} at {host}:{port} ({last_error})"))
 }
 
 /// Opens a TCP tunnel to `host:port` through the upstream SOCKS5 proxy.
-fn socks_connect(upstream: &Upstream, host: &str, port: u16) -> Result<TcpStream, String> {
-    let mut stream = connect_upstream(&upstream.host, upstream.port)?;
+fn socks_connect(upstream: &SocksUpstream, host: &str, port: u16) -> Result<TcpStream, String> {
+    let mut stream = connect_proxy(&upstream.host, upstream.port, "SOCKS5 proxy")?;
     let _ = stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT));
     let _ = stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT));
 

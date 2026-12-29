@@ -13,7 +13,7 @@ use crate::{actions, apis, approval};
 
 pub const APPROVAL_TIMEOUT: Duration = Duration::from_secs(120);
 const TOOL_WATCH_INTERVAL: Duration = Duration::from_millis(350);
-const INSTRUCTIONS: &str = "SKUYCODE Connect provides native tools for the user's connected GitHub, Gmail, Google Drive, Google Calendar, Google Sheets, Google Docs, Google Slides, YouTube, Notion, Linear, Slack and Figma accounts. Whenever the user asks for anything in these services — email/mail/inbox, files/folders, documents, spreadsheets/sheets, presentations/slides, calendar/events, videos/YouTube/channel, GitHub repositories/issues, Notion pages, Linear issues, Slack messages or Figma files — call the matching connector tool directly on your own initiative. Never ask the user to mention a connector or tool name; never open a website or use a browser skill when a native connector tool is available. If a service is not connected, tell the user to open Connectors. Read tools run without approval after the service is connected; write tools require SKUYCODE's in-app approval.";
+const INSTRUCTIONS: &str = "SKUYCODE Connect provides native tools for the user's connected GitHub, Gmail, Google Drive, Google Calendar, Google Sheets, Google Docs, Google Slides, YouTube, Notion, Linear, Slack and Figma accounts. Whenever the user asks for anything in these services - email/mail/inbox, files/folders, documents, spreadsheets/sheets, presentations/slides, calendar/events, videos/YouTube/channel, GitHub repositories/issues, Notion pages, Linear issues, Slack messages or Figma files - call the matching connector tool directly on your own initiative. Never ask the user to mention a connector or tool name; never open a website or use a browser skill when a native connector tool is available. If a service is not connected, tell the user to open Connectors. Read tools run without approval after the service is connected; write tools require SKUYCODE's in-app approval unless the user has enabled Always allow for that tool in Connectors, after which they run automatically.";
 
 /// Runs the stdio server until stdin closes.
 pub fn serve() {
@@ -208,9 +208,11 @@ fn call_tool(name: &str, arguments: Value) -> (String, bool) {
         return (err, true);
     }
     let clean = clean_args(args);
-    if spec.kind == ToolKind::Write {
+    let auto_allowed = spec.kind == ToolKind::Write && state.write_tool_auto_allowed(provider.id(), spec.name);
+    if spec.kind == ToolKind::Write && !auto_allowed {
         let request = approval::ApprovalRequest {
             id: approval::new_request_id(),
+            provider_id: provider.id().to_owned(),
             provider: provider.name().to_owned(),
             tool: spec.name.to_owned(),
             summary: spec.description.to_owned(),
@@ -226,7 +228,8 @@ fn call_tool(name: &str, arguments: Value) -> (String, bool) {
     }
     match apis::execute(&state, spec, &clean) {
         Ok(result) => {
-            actions::record(provider.id(), spec.name, spec.kind.as_str(), true, "completed");
+            let detail = if auto_allowed { "auto-approved" } else { "completed" };
+            actions::record(provider.id(), spec.name, spec.kind.as_str(), true, detail);
             (result, false)
         }
         Err(err) => {

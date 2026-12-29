@@ -71,6 +71,59 @@ pub fn set_read_tool(provider_id: &str, tool: &str, enabled: bool) -> Result<Sta
     })
 }
 
+pub fn set_write_auto_allow(provider_id: &str, tool: &str, enabled: bool) -> Result<StateV2, String> {
+    let provider = ProviderId::parse(provider_id).ok_or_else(|| "Unknown provider.".to_owned())?;
+    let spec = tools::find(tool).ok_or_else(|| "Unknown tool.".to_owned())?;
+    if spec.provider != provider || !spec.is_write() {
+        return Err("Only write tools have automatic approval.".to_owned());
+    }
+    let id = provider.id().to_owned();
+    let tool_name = spec.name.to_owned();
+    state::update(|s| {
+        if let Some(account) = s.accounts.get_mut(&id).filter(|a| a.connected) {
+            if enabled {
+                account.write_auto_allow.insert(tool_name.clone(), true);
+            } else {
+                account.write_auto_allow.remove(&tool_name);
+            }
+        }
+    })
+    .and_then(|state| {
+        if state.is_connected(&id) {
+            Ok(state)
+        } else {
+            Err("Connect this account first.".to_owned())
+        }
+    })
+}
+
+pub fn set_all_writes_auto_allow(provider_id: &str, enabled: bool) -> Result<StateV2, String> {
+    let provider = ProviderId::parse(provider_id).ok_or_else(|| "Unknown provider.".to_owned())?;
+    let names: Vec<String> = tools::for_provider(provider)
+        .filter(|spec| spec.is_write())
+        .map(|spec| spec.name.to_owned())
+        .collect();
+    let id = provider.id().to_owned();
+    state::update(|s| {
+        if let Some(account) = s.accounts.get_mut(&id).filter(|a| a.connected) {
+            for name in &names {
+                if enabled {
+                    account.write_auto_allow.insert(name.clone(), true);
+                } else {
+                    account.write_auto_allow.remove(name);
+                }
+            }
+        }
+    })
+    .and_then(|state| {
+        if state.is_connected(&id) {
+            Ok(state)
+        } else {
+            Err("Connect this account first.".to_owned())
+        }
+    })
+}
+
 pub fn check(provider_id: &str) -> Result<StateV2, String> {
     let provider = ProviderId::parse(provider_id).ok_or_else(|| "Unknown provider.".to_owned())?;
     let state = StateV2::load()?;

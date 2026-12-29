@@ -374,6 +374,7 @@ fn window(mut w: Window, frame: Option<Frame>) -> WindowSpec<App> {
             motion_log.frame(rt);
             crate::shell::perf::on_frame_drawn(rt);
             crate::diag_capture::on_frame_drawn(rt);
+            crate::workspace::lifecycle::stall::on_frame_drawn();
             crate::view::tab_preview::on_frame_drawn(&rt.state);
         })
         // Back on screen (the Dock icon, the Window menu): no longer the hidden last window.

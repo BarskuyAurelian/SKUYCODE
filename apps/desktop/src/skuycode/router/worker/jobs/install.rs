@@ -290,6 +290,7 @@ pub(crate) fn finish_install(
     verb: &str,
     step: &dyn Fn(Msg),
     auto_on: bool,
+    routing_on: bool,
 ) -> Outcome {
     step_text(step, "Checking the tunnel through Cloudflare WARP…");
     let (verdict, reconnected) = verify_warp_route(cli, port);
@@ -298,6 +299,7 @@ pub(crate) fn finish_install(
     }
     let report = collect_report_verdict(Some(cli), port, &verdict);
     if report.tunnel_ok {
+        route_proxy_set_warp(port);
         if !auto_on {
             let summary = format!(
                 "Cloudflare WARP {verb} and its tunnel is healthy on 127.0.0.1:{} ({}).",
@@ -307,7 +309,7 @@ pub(crate) fn finish_install(
                 ok: true,
                 summary,
                 report: Some(report),
-                restart_engine: true,
+                restart_engine: false,
                 enable_routing: false,
                 trusted_changed: trusted,
             };
@@ -319,6 +321,7 @@ pub(crate) fn finish_install(
                 } else {
                     report
                 };
+                route_proxy_set_warp(report.port);
                 let summary = match &free.rotated_from {
                     Some(was) => format!(
                         "Cloudflare WARP {verb}; rotated to a fresh address {} (was {was}) with free usage available. Routing is now on through Cloudflare WARP.",
@@ -333,7 +336,7 @@ pub(crate) fn finish_install(
                     ok: true,
                     summary,
                     report: Some(report),
-                    restart_engine: true,
+                    restart_engine: !routing_on,
                     enable_routing: true,
                     trusted_changed: trusted,
                 }
@@ -342,9 +345,17 @@ pub(crate) fn finish_install(
                 if err.attempted_registration {
                     pause_rotation_after_failure(&err.failure);
                 }
-                let _ = restore_warp_route(cli, port);
-                let report = collect_report(Some(cli), port);
                 restore_trusted_warp(cli, trusted);
+                let report = match restore_warp_route_checked(cli, port) {
+                    Ok((restored, verdict)) => {
+                        route_proxy_set_warp(restored);
+                        collect_report_verdict(Some(cli), restored, &verdict)
+                    }
+                    Err(restore_err) => {
+                        route_proxy_clear();
+                        collect_report_error(Some(cli), port, &restore_err)
+                    }
+                };
                 let extra = if err.extra.is_empty() && !report.tunnel_ok {
                     WARP_TUNNEL_GUIDANCE.to_owned()
                 } else {
@@ -364,6 +375,7 @@ pub(crate) fn finish_install(
             }
         };
     }
+    route_proxy_clear();
     restore_trusted_warp(cli, trusted);
     let why = if report.detail.is_empty() {
         format!("the tunnel on 127.0.0.1:{} is not healthy", report.port)
@@ -397,12 +409,13 @@ fn install_failure(cli: Option<&Path>, port: u16, err: String, trusted: u8) -> O
 fn run_install(prefs: &Prefs, step: &dyn Fn(Msg)) -> Outcome {
     let port = prefs.port;
     let auto_on = prefs.auto;
+    let routing_on = prefs.enabled;
     if let Some(cli) = resolve_cli() {
         // Already present: just configure it.
         step_text(step, "WARP is already installed — configuring proxy mode…");
         let trusted = unblock_trusted_warp(&cli);
         return match ensure_proxy(&cli, port) {
-            Ok(()) => finish_install(&cli, port, trusted, "is connected", step, auto_on),
+            Ok(()) => finish_install(&cli, port, trusted, "is connected", step, auto_on, routing_on),
             Err(err) => install_failure(Some(&cli), port, err, trusted),
         };
     }
@@ -423,7 +436,7 @@ fn run_install(prefs: &Prefs, step: &dyn Fn(Msg)) -> Outcome {
     step_text(step, "Configuring local proxy mode…");
     let trusted = unblock_trusted_warp(&cli);
     match ensure_proxy(&cli, port) {
-        Ok(()) => finish_install(&cli, port, trusted, "is installed", step, auto_on),
+        Ok(()) => finish_install(&cli, port, trusted, "is installed", step, auto_on, routing_on),
         Err(err) => install_failure(Some(&cli), port, err, trusted),
     }
 }

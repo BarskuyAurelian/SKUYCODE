@@ -227,6 +227,7 @@ pub fn connect_token(provider: ProviderId, raw: &str) -> Result<String, String> 
                 connected_at_ms: crate::state::now_ms(),
                 checked_at_ms: 0,
                 read_tools: Default::default(),
+                write_auto_allow: Default::default(),
                 scopes: Vec::new(),
             },
         );

@@ -84,7 +84,10 @@ pub(crate) fn verify_warp_route(cli: &Path, port: u16) -> (Verdict, bool) {
     let route = Route::Proxy(port);
     let mut verdict = verify_route(route.clone(), WARP_VERIFY_BUDGET, WARP_VERIFY_EACH);
     let mut reconnected = false;
-    if !verdict.route_ok() && warp_connected_uncached(cli) {
+    // A slow-but-working WARP tunnel is already confirmed reachable; reconnecting it only
+    // drops live connections and wastes another full probe round, so leave it as a failure.
+    let slow_warp = verdict.trace.is_warp() && verdict.trace.too_slow();
+    if !verdict.route_ok() && !slow_warp && warp_connected_uncached(cli) {
         reconnected = true;
         let _ = warp(cli, &["disconnect"]);
         sleep_ms(WARP_RECONNECT_PAUSE_MS);
@@ -125,8 +128,12 @@ pub(crate) fn fresh_registration(cli: &Path) -> Result<(), String> {
 }
 
 /// Re-establishes WARP's local proxy and verifies a real WARP trace through it. `fallback_port`
-/// is used when WARP is not already configured for proxy mode.
-pub(crate) fn restore_warp_route(cli: &Path, fallback_port: u16) -> Result<u16, String> {
+/// is used when WARP is not already configured for proxy mode. Returns the verified port and
+/// verdict so callers can build a report without probing the route a second time.
+pub(crate) fn restore_warp_route_checked(
+    cli: &Path,
+    fallback_port: u16,
+) -> Result<(u16, Verdict), String> {
     let port = match warp_mode(cli) {
         Some(WarpMode::Proxy(port)) => port,
         _ => fallback_port,
@@ -134,12 +141,12 @@ pub(crate) fn restore_warp_route(cli: &Path, fallback_port: u16) -> Result<u16, 
     ensure_proxy(cli, port)?;
     let (verdict, _reconnected) = verify_warp_route(cli, port);
     if verdict.route_ok() {
-        return Ok(port);
+        return Ok((port, verdict));
     }
     let detail = if verdict.detail.is_empty() {
         "no WARP trace arrived through the local proxy".to_owned()
     } else {
-        verdict.detail
+        verdict.detail.clone()
     };
     Err(format!(
         "Cloudflare WARP's proxy is listening on 127.0.0.1:{port}, but traffic did not pass through WARP ({detail})."
@@ -148,7 +155,7 @@ pub(crate) fn restore_warp_route(cli: &Path, fallback_port: u16) -> Result<u16, 
 
 /// Restarts the Cloudflare WARP service (elevated where needed), waits for the daemon and then
 /// restores and verifies the local proxy route.
-pub(crate) fn repair_warp_route(cli: &Path, fallback_port: u16) -> Result<u16, String> {
+pub(crate) fn repair_warp_route(cli: &Path, fallback_port: u16) -> Result<(u16, Verdict), String> {
     restart_warp_service()?;
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
@@ -163,7 +170,7 @@ pub(crate) fn repair_warp_route(cli: &Path, fallback_port: u16) -> Result<u16, S
         sleep_ms(800);
     }
     sleep_ms(1_500);
-    restore_warp_route(cli, fallback_port)
+    restore_warp_route_checked(cli, fallback_port)
         .map_err(|err| format!("The Cloudflare WARP service restarted, but the tunnel still is not healthy: {err}"))
 }
 
@@ -235,8 +242,14 @@ pub(crate) fn wait_new_address(route: Route, before: &str, budget: Duration) -> 
     let mut last_route;
     let deadline = Instant::now() + budget;
     loop {
-        match probe_route(route.clone(), deadline, Duration::from_secs(4)) {
-            Ok(trace) if trace.is_warp() && trace.ip != before => return Ok(trace),
+        match probe_route(route.clone(), deadline, WARP_VERIFY_EACH) {
+            Ok(trace) if trace.is_fast_warp() && trace.ip != before => return Ok(trace),
+            Ok(trace) if trace.is_warp() && trace.too_slow() => {
+                last_route = format!(
+                    "the address {} answered too slowly ({} ms > {} ms)",
+                    trace.ip, trace.latency_ms, WARP_CANDIDATE_MAX_MS
+                );
+            }
             Ok(trace) if trace.is_warp() => {
                 last_route = format!("the address stayed {}", trace.ip);
             }

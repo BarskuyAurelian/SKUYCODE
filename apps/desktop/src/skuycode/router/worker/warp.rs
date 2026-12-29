@@ -583,10 +583,7 @@ fn precheck_tunnel(report: &mut Report) -> bool {
 fn apply_trace(report: &mut Report, trace: &Trace) {
     report.ip = trace.ip.clone();
     report.warp = trace.warp.clone();
-    if trace_ok(&report.ip, &report.warp) {
-        report.tunnel_ok = true;
-        report.tunnel = "OK".into();
-    } else {
+    if !trace_ok(&report.ip, &report.warp) {
         report.tunnel_ok = false;
         report.tunnel = format!(
             "DOWN · proxy answers but traffic is not going through WARP (warp={})",
@@ -597,6 +594,16 @@ fn apply_trace(report: &mut Report, trace: &Trace) {
             report.port,
             if report.warp.is_empty() { "missing" } else { &report.warp }
         );
+    } else if trace.too_slow() {
+        report.tunnel_ok = false;
+        report.tunnel = format!("DOWN · WARP trace too slow ({} ms)", trace.latency_ms);
+        report.detail = format!(
+            "Cloudflare WARP answered too slowly ({} ms > {} ms).",
+            trace.latency_ms, WARP_CANDIDATE_MAX_MS
+        );
+    } else {
+        report.tunnel_ok = true;
+        report.tunnel = "OK".into();
     }
 }
 
@@ -624,6 +631,15 @@ pub(crate) fn collect_report(cli: Option<&Path>, fallback_port: u16) -> Report {
     let mut report = base_report(cli, fallback_port);
     if report.cli.is_some() {
         probe_report(&mut report);
+    }
+    report
+}
+
+/// Builds a failed report from a probe/verification error without running another probe round.
+pub(crate) fn collect_report_error(cli: Option<&Path>, fallback_port: u16, err: &str) -> Report {
+    let mut report = base_report(cli, fallback_port);
+    if report.cli.is_some() {
+        apply_probe_error(&mut report, err);
     }
     report
 }

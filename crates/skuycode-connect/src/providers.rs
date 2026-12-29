@@ -47,6 +47,7 @@ pub struct ToolSummary {
     pub name: String,
     pub description: String,
     pub enabled: bool,
+    pub auto_allowed: bool,
     pub kind: String,
 }
 
@@ -242,14 +243,16 @@ impl ProviderSummary {
                 let mut read_tools = Vec::new();
                 let mut write_tools = Vec::new();
                 for tool in crate::tools::for_provider(provider) {
+                    let write = tool.is_write();
                     let summary = ToolSummary {
                         name: tool.name.to_owned(),
                         description: tool.description.to_owned(),
-                        enabled: if tool.is_write() {
+                        enabled: if write {
                             connected
                         } else {
                             connected && state.read_tool_enabled(id, tool.name)
                         },
+                        auto_allowed: write && connected && state.write_tool_auto_allowed(id, tool.name),
                         kind: tool.kind.as_str().to_owned(),
                     };
                     if tool.is_write() {

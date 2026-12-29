@@ -747,6 +747,7 @@ pub fn run_native() {
             motion_log.frame(rt);
             shell::perf::on_frame_drawn(rt);
             diag_capture::on_frame_drawn(rt);
+            crate::workspace::lifecycle::stall::on_frame_drawn();
             crate::view::tab_preview::on_frame_drawn(&rt.state);
         })
         .on_focus(|s, focused, tx| {

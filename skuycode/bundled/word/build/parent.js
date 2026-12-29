@@ -3,115 +3,242 @@ import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import pino from "pino";
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 const CHILD_SCRIPT = resolve(__dirname, "child.js");
-const WATCHDOG_TIMEOUT_MS = parseInt(process.env.WATCHDOG_TIMEOUT_MS ?? "30000", 10);
-const WATCHDOG_INTERVAL_MS = parseInt(process.env.WATCHDOG_INTERVAL_MS ?? "5000", 10);
+const RESTART_DELAY_MS = 500;
+const SHUTDOWN_GRACE_MS = 3000;
+
+// stdout is reserved for MCP JSON-RPC traffic. Every parent diagnostic goes to stderr.
 const logger = pino({
     name: "word-mcp/parent",
     level: process.env.LOG_LEVEL ?? "info",
-});
-class Watchdog {
+}, pino.destination(2));
+class ParentBridge {
+    // idle | running | restarting | shutting_down
+    state = "idle";
     child = null;
-    lastChildOutput = Date.now();
-    restarting = false;
-    shutdown = false;
-    stdinHandler = null;
     generation = 0;
+    pendingInput = [];
+    stdinPaused = false;
+    restartTimer = null;
+    shutdownTimer = null;
+    exitCode = 0;
+
     start() {
-        this.spawnChild();
-        this.startWatchdog();
+        this.state = "idle";
+        this.setupStdin();
         this.setupSignalHandlers();
+        this.spawnChild();
     }
-    spawnChild() {
-        if (this.restarting)
-            return;
-        this.generation++;
-        const myGeneration = this.generation;
-        const childTraceId = randomUUID();
-        logger.info({ childTraceId, generation: myGeneration }, "Spawning child");
-        this.lastChildOutput = Date.now();
-        this.child = spawn("node", [CHILD_SCRIPT], {
-            stdio: ["pipe", "pipe", "pipe"],
-            windowsHide: false,
-            env: { ...process.env, CHILD_TRACE_ID: childTraceId },
+
+    setupStdin() {
+        process.stdin.on("data", chunk => {
+            if (this.state === "shutting_down")
+                return;
+            this.forward(chunk);
         });
+        process.stdin.on("end", () => {
+            this.beginShutdown("stdin end", 0);
+        });
+        process.stdin.on("close", () => {
+            this.beginShutdown("stdin close", 0);
+        });
+        process.stdin.on("error", err => {
+            logger.warn({ err: err?.message }, "Parent stdin error");
+            this.beginShutdown("stdin error", 0);
+        });
+        process.stdin.resume();
+    }
+
+    forward(chunk) {
         const child = this.child;
-        const childStdin = child.stdin;
-        const childStdout = child.stdout;
-        const childStderr = child.stderr;
-        // 清理旧的 stdin listener (restart 时)
-        const ps = process.stdin;
-        if (this.stdinHandler)
-            ps.removeListener("data", this.stdinHandler);
-        this.stdinHandler = (chunk) => {
+        const childStdin = child?.stdin;
+        if (this.state === "running" && childStdin && childStdin.writable && !childStdin.destroyed) {
             try {
-                childStdin.write(chunk);
+                if (!childStdin.write(chunk) && !this.stdinPaused) {
+                    this.stdinPaused = true;
+                    process.stdin.pause();
+                    childStdin.once("drain", () => {
+                        this.stdinPaused = false;
+                        if (this.state !== "shutting_down")
+                            process.stdin.resume();
+                    });
+                }
+                return;
             }
-            catch { /* child may be dead */ }
-        };
-        ps.on("data", this.stdinHandler);
-        // 子进程 stdout → 父进程 stdout (MCP 响应)
-        childStdout.on("data", (chunk) => {
-            this.lastChildOutput = Date.now();
+            catch { /* child is going away; queue below for the next generation */ }
+        }
+        this.pendingInput.push(chunk);
+    }
+
+    flushPending(childStdin) {
+        if (!childStdin || !childStdin.writable || childStdin.destroyed)
+            return;
+        const queued = this.pendingInput;
+        this.pendingInput = [];
+        for (const chunk of queued) {
+            try {
+                if (!childStdin.write(chunk))
+                    break;
+            }
+            catch {
+                this.pendingInput.unshift(chunk);
+                break;
+            }
+        }
+        if (this.stdinPaused && this.state === "running") {
+            this.stdinPaused = false;
+            process.stdin.resume();
+        }
+    }
+
+    spawnChild() {
+        if (this.state === "shutting_down")
+            return;
+        if (this.child)
+            return;
+        this.state = "running";
+        this.generation++;
+        const generation = this.generation;
+        const childTraceId = randomUUID();
+        logger.info({ childTraceId, generation }, "Spawning Word MCP child");
+
+        let child;
+        try {
+            child = spawn(process.execPath, [CHILD_SCRIPT], {
+                stdio: ["pipe", "pipe", "pipe"],
+                windowsHide: false,
+                env: { ...process.env, CHILD_TRACE_ID: childTraceId },
+            });
+        }
+        catch (err) {
+            logger.error({ err: err?.message, generation }, "Could not spawn Word MCP child");
+            this.scheduleRestart();
+            return;
+        }
+        this.child = child;
+
+        child.stdin.on("error", () => { /* child exited; close handler owns restart */ });
+        child.stdout.on("data", chunk => {
             process.stdout.write(chunk);
         });
-        // 子进程 stderr → 父进程 stderr (日志 + 心跳检测)
-        childStderr.on("data", (chunk) => {
-            this.lastChildOutput = Date.now();
+        child.stderr.on("data", chunk => {
             process.stderr.write(chunk);
         });
-        // 子进程退出处理
-        child.on("exit", (code, signal) => {
-            logger.info({ code, signal, generation: myGeneration }, "Child exited");
-            if (this.generation !== myGeneration)
+        // Forward input that arrived while the previous generation was coming up.
+        this.flushPending(child.stdin);
+
+        let gone = false;
+        const handleGone = (code, signal, reason) => {
+            if (gone)
                 return;
-            if (!this.shutdown) {
-                logger.warn("Restarting child after unexpected exit...");
-                this.spawnChild();
-            }
-        });
-        child.on("error", (err) => {
-            logger.error({ err: err.message }, "Child error");
-        });
-        logger.info("Child process spawned");
-    }
-    startWatchdog() {
-        setInterval(() => {
-            if (this.shutdown || !this.child)
+            gone = true;
+            if (this.child !== child)
                 return;
-            if (this.child.killed)
+            this.child = null;
+            logger.info({ code, signal, generation, reason }, "Word MCP child exited");
+            if (this.state === "shutting_down") {
+                this.finishShutdown();
                 return;
-            const idle = Date.now() - this.lastChildOutput;
-            if (idle > WATCHDOG_TIMEOUT_MS) {
-                logger.warn({ idleMs: idle }, "Watchdog: no child output, killing and restarting...");
-                this.restarting = true;
-                this.child.kill("SIGTERM");
-                // 等待进程退出
-                setTimeout(() => {
-                    this.restarting = false;
-                    this.spawnChild();
-                }, 2000);
             }
-        }, WATCHDOG_INTERVAL_MS);
-    }
-    setupSignalHandlers() {
-        const cleanup = () => {
-            this.shutdown = true;
-            logger.info("Shutting down parent...");
-            if (this.child && !this.child.killed) {
-                this.child.kill("SIGTERM");
-            }
-            process.exit(0);
+            this.scheduleRestart();
         };
-        process.on("SIGINT", cleanup);
-        process.on("SIGTERM", cleanup);
-        process.on("unhandledRejection", (reason) => {
-            logger.error({ err: reason }, "Unhandled rejection");
+        child.once("error", err => {
+            logger.error({ err: err?.message, generation }, "Word MCP child error");
+            handleGone(null, null, "error");
         });
+        child.once("close", (code, signal) => {
+            handleGone(code, signal, "close");
+        });
+        logger.info({ pid: child.pid, generation }, "Word MCP child spawned");
+    }
+
+    scheduleRestart() {
+        if (this.state === "shutting_down" || this.restartTimer)
+            return;
+        this.state = "restarting";
+        logger.warn({ delayMs: RESTART_DELAY_MS }, "Restarting Word MCP child after exit");
+        this.restartTimer = setTimeout(() => {
+            this.restartTimer = null;
+            if (this.state !== "restarting")
+                return;
+            this.state = "idle";
+            this.spawnChild();
+        }, RESTART_DELAY_MS);
+    }
+
+    setupSignalHandlers() {
+        const onSignal = signal => this.beginShutdown(signal, 0);
+        process.on("SIGINT", () => onSignal("SIGINT"));
+        process.on("SIGTERM", () => onSignal("SIGTERM"));
+        process.on("SIGHUP", () => onSignal("SIGHUP"));
+        process.on("unhandledRejection", reason => {
+            logger.error({ err: reason instanceof Error ? reason.message : String(reason) }, "Unhandled rejection");
+        });
+        process.on("exit", () => {
+            const child = this.child;
+            if (child && child.exitCode === null && child.signalCode === null) {
+                try {
+                    child.kill();
+                }
+                catch { /* best effort */ }
+            }
+        });
+    }
+
+    beginShutdown(reason, code = 0) {
+        if (this.state === "shutting_down") {
+            this.exitCode = this.exitCode || code;
+            return;
+        }
+        this.state = "shutting_down";
+        this.exitCode = code;
+        if (this.restartTimer) {
+            clearTimeout(this.restartTimer);
+            this.restartTimer = null;
+        }
+        logger.info({ reason }, "Shutting down Word MCP parent");
+        const child = this.child;
+        if (!child || child.exitCode !== null || child.signalCode !== null) {
+            this.finishShutdown();
+            return;
+        }
+        // End the child's MCP input first so its cleanup can close Word cleanly. If it does
+        // not exit promptly, terminate it; the parent never leaves an orphan child behind.
+        try {
+            child.stdin.end();
+        }
+        catch { /* ignore */ }
+        this.shutdownTimer = setTimeout(() => {
+            this.shutdownTimer = null;
+            if (this.child === child) {
+                logger.warn("Word MCP child did not exit in time; terminating");
+                try {
+                    child.kill();
+                }
+                catch { /* ignore */ }
+                this.finishShutdown();
+            }
+        }, SHUTDOWN_GRACE_MS);
+    }
+
+    finishShutdown() {
+        if (this.shutdownTimer) {
+            clearTimeout(this.shutdownTimer);
+            this.shutdownTimer = null;
+        }
+        process.exit(this.exitCode);
     }
 }
-const watchdog = new Watchdog();
-watchdog.start();
+
+const bridge = new ParentBridge();
+try {
+    bridge.start();
+}
+catch (err) {
+    logger.error({ err: err?.message }, "Could not start Word MCP parent");
+    process.exit(1);
+}
 //# sourceMappingURL=parent.js.map

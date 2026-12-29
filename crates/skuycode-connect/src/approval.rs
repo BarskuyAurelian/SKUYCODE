@@ -18,6 +18,8 @@ pub struct ApprovalField {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ApprovalRequest {
     pub id: String,
+    #[serde(default)]
+    pub provider_id: String,
     pub provider: String,
     pub tool: String,
     pub summary: String,

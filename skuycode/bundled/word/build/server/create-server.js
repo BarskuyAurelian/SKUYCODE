@@ -37,6 +37,7 @@ export async function createServer(options) {
     const heartbeat = options.enableHeartbeat
         ? setInterval(() => { log.debug("heartbeat alive"); }, 10_000)
         : null;
+    heartbeat?.unref?.();
     const sessionLogger = createModuleLogger(rootLogger, "session");
     const directorLogger = createModuleLogger(rootLogger, "director");
     const session = new WordSession();
@@ -54,18 +55,30 @@ export async function createServer(options) {
     director.startWatchdog();
     const context = { session, positionMap, director, logger: rootLogger };
     const streamWriter = new StreamingMarkdownWriter(session, contentWriter, appManager, formatter, director);
-    const cleanup = async () => {
-        log.info("Shutting down...");
+    let cleanupPromise = null;
+    const cleanup = (reason, exitCode = 0) => {
+        if (cleanupPromise)
+            return cleanupPromise;
+        log.info(reason, "Shutting down...");
         if (heartbeat)
             clearInterval(heartbeat);
-        try {
-            await appManager.quit();
-        }
-        catch { /* ignore */ }
-        process.exit(0);
+        director.stopWatchdog();
+        cleanupPromise = (async () => {
+            try {
+                await appManager.quit();
+            }
+            catch { /* ignore */ }
+            process.exit(exitCode);
+        })();
+        // Never let a hung COM shutdown keep an orphaned MCP child alive.
+        setTimeout(() => process.exit(exitCode), 3000);
+        return cleanupPromise;
     };
-    process.on("SIGINT", cleanup);
-    process.on("SIGTERM", cleanup);
+    process.stdin.on("end", () => cleanup("stdin end"));
+    process.stdin.on("close", () => cleanup("stdin close"));
+    process.stdin.on("error", () => cleanup("stdin error"));
+    process.on("SIGINT", () => cleanup("SIGINT"));
+    process.on("SIGTERM", () => cleanup("SIGTERM"));
     process.on("unhandledRejection", (reason) => {
         log.error("Unhandled rejection:", reason);
     });
@@ -93,6 +106,7 @@ export async function createServer(options) {
     registerDiagnosticResource(server, context);
     const transport = new StdioServerTransport();
     await server.connect(transport);
-    log.info("Word MCP Server connected and ready");
+    if (!process.stdin.readableEnded && !process.stdin.destroyed)
+        log.info("Word MCP Server connected and ready");
 }
 //# sourceMappingURL=create-server.js.map

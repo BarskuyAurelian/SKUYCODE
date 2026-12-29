@@ -236,6 +236,7 @@ fn finish_exchange(
                 connected_at_ms: state::now_ms(),
                 checked_at_ms: 0,
                 read_tools: Default::default(),
+                write_auto_allow: Default::default(),
                 scopes,
             },
         );

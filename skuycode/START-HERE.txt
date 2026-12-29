@@ -113,10 +113,15 @@ Browser and connections
   a tool or connector name.
 
   Read tools run automatically once a provider is connected and can be
-  switched on or off per tool. Every create, update, delete, send or
-  upload action asks for approval in a SKUYCODE dialog: Allow once
-  approves that single call; Deny, Escape, timeout or a closed app
-  denies it. Tool results can reach your selected AI provider.
+  switched on or off per tool. Create, update, delete, send and upload
+  actions ask for approval in a SKUYCODE dialog by default: Allow once
+  approves that single call, Always allow approves it and lets that tool
+  run automatically from then on, and Deny, Escape, timeout or a closed
+  app denies it. Turn Always allow on or off per tool, or use Always
+  allow all writes for a connector, in Connectors > provider > Write
+  actions. Disconnecting a provider clears its automatic approvals.
+  Automatic runs are logged as auto-approved. Tool results can reach
+  your selected AI provider.
   Custom HTTPS MCP servers register in global OpenCode settings. Only
   add trusted external MCP servers. Keep SKUYCODE Connect.exe beside
   SKUYCODE.exe on Windows (Linux packages install skuycode-connect
@@ -128,27 +133,32 @@ Reset usage
   mounted while SkuyRouter uses Cloudflare WARP only, verifying with the
   bundled CLI on a throwaway profile that free usage actually works on the
   default free models. If the current WARP exit is limited, SkuyRouter
-  registers a fresh WARP exit and verifies it again. Failed enable or
-  rotation attempts turn routing off and return the engine to direct
-  instead of leaving it on a limited exit. Only when recovery cannot
-  continue does an honest panel replace the composer with the reset time and
-  Retry recovery / Reset usage / Connect actions. Reset usage closes and
-  reopens SKUYCODE under a console running its built-in reset worker. The
-  worker stops the bundled engine, checks the current WARP exit, then runs
-  the same WARP-only recovery. Each exit is confirmed with two successful
-  CLI checks out of three before it counts. The saved free-tier sign-in is
-  cleared only after free usage is verified working; other providers stay
-  signed in and a backup is kept under %APPDATA%\skuycode\backups\.
-  SKUYCODE always reopens afterwards and sends "continue" in the same chat.
-  If the reset fails, the saved sign-in and recovery panel stay, and
-  SKUYCODE still reopens. If Cloudflare refuses a new WARP registration,
-  registration pauses for 45 minutes before trying again. Reset usage offers
-  to install Cloudflare WARP when missing. If WARP is in local proxy mode on
-  port 40000, SKUYCODE reopens using that local proxy and keeps the engine
-  routed through it. On Ethernet or home Wi-Fi, WARP's Trusted Networks
-  setting can turn WARP off by itself; SKUYCODE switches that off while
-  routing or resetting and restores it when Routing is turned off. Finish
-  sending before resetting: the app closes first.
+  registers a fresh WARP exit and verifies it again. Rotation and automatic
+  recovery are deferred while sessions or streams are active, and WARP
+  traces slower than 2500 ms are rejected. Failed enable or rotation attempts
+  turn routing off and restore WARP Trusted Networks toggles instead of
+  leaving the engine on a limited exit; the engine restart is deferred while
+  active work is running. Only when recovery cannot continue does an honest
+  panel replace the composer with the reset time and Retry recovery /
+  Reset usage / Connect actions. Reset usage is never automatic: pressing it
+  opens a confirmation dialog warning that SKUYCODE closes and active,
+  remote, or Android sessions disconnect. After you confirm, SKUYCODE closes
+  and reopens under a console running its built-in reset worker. The worker
+  stops the bundled engine, checks the current WARP exit, then runs the same
+  WARP-only recovery. Each exit is confirmed with two successful CLI checks
+  out of three before it counts. The saved free-tier sign-in is cleared only
+  after free usage is verified working; other providers stay signed in and a
+  backup is kept under %APPDATA%\skuycode\backups\. SKUYCODE always reopens
+  afterwards and sends "continue" in the same chat. If the reset fails, the
+  saved sign-in and recovery panel stay, and SKUYCODE still reopens. If
+  Cloudflare refuses a new WARP registration, registration pauses for 45
+  minutes before trying again. Reset usage offers to install Cloudflare WARP
+  when missing. If WARP is in local proxy mode on port 40000, SKUYCODE
+  reopens with the engine routed through one fixed SkuyRouter loopback proxy.
+  On Ethernet or home Wi-Fi, WARP's Trusted Networks setting can turn WARP
+  off by itself; SKUYCODE switches that off while routing or resetting and
+  restores it when Routing is turned off. Finish sending before resetting:
+  the app closes first.
 
 SkuyRouter (optional)
   The sidebar footer's SkuyRouter button (or the compact SkuyRouter button
@@ -174,30 +184,36 @@ SkuyRouter (optional)
   attention instead of being silently rerouted.
 
   Turning Routing on or off restarts the local engine so new requests use
-  the new route. Rotate IP registers a fresh Cloudflare WARP exit and checks
-  it before reporting success. With Auto-recover on, SKUYCODE rotates WARP
-  automatically when the free-tier limit is hit. A successful rotation
-  clears the saved free-tier limit and restarts the engine. Only the saved
-  free sign-in is cleared (other providers stay signed in; a backup is kept
-  under %APPDATA%\skuycode\backups\). Each WARP rotation tries up to three
-  fresh registrations; failed automatic attempts retry with growing backoff
-  (up to 10 minutes), and relapses after a rotation slow down the same way.
-  Organization-managed WARP registrations are never rotated. If enabling or
-  rotating WARP cannot confirm a working free-usage exit, routing is turned
-  off, Trusted Networks toggles are restored, and the engine returns to the
-  direct connection. If Cloudflare refuses a new registration, new
-  registrations pause for 45 minutes before trying again.
+  the new route; an engine restart requested by a route job is deferred while
+  sessions or streams are active. The engine talks to one fixed SkuyRouter
+  loopback proxy: Rotate IP registers a fresh Cloudflare WARP exit, verifies
+  it (traces slower than 2500 ms are rejected), and swaps the proxy's
+  upstream without restarting the engine or app. With Auto-recover on,
+  SKUYCODE rotates WARP automatically when the free-tier limit is hit. A
+  successful rotation clears the saved free-tier limit without restarting a
+  routed engine. Only the saved free sign-in is cleared (other providers
+  stay signed in; a backup is kept under %APPDATA%\skuycode\backups\). Each
+  WARP rotation tries up to three fresh registrations; failed automatic
+  attempts retry with growing backoff (up to 10 minutes), and relapses after
+  a rotation slow down the same way. Organization-managed WARP registrations
+  are never rotated. If enabling or rotating WARP cannot confirm a working
+  free-usage exit, routing is turned off, Trusted Networks toggles are
+  restored, the proxy upstream is cleared, and the engine returns to the
+  direct connection (deferred while active work is running). If Cloudflare
+  refuses a new registration, new registrations pause for 45 minutes before
+  trying again.
 
   While Routing is on, SKUYCODE watches the active route and again after
   every router job. If it stops, the sidebar and titlebar show the route
   needs attention (with a warning dot), the dialog explains why and offers
-  Repair WARP / Reconnect, and a new engine start fails closed to
-  127.0.0.1:9 instead of silently going direct. If WARP is set to turn off
+  Repair WARP / Reconnect, and the fixed local proxy fails closed with
+  HTTP 502 instead of silently going direct. If WARP is set to turn off
   on Ethernet or Wi-Fi networks (Trusted Networks), SKUYCODE switches those
   settings off while WARP routing is on and restores them when you turn
   Routing off. Inherited ALL_PROXY values are ignored and "*" is removed
   from NO_PROXY while routing so engine traffic cannot bypass the chosen
-  route. SkuyRouter preferences live in skuyrouter.json; an older
+  route. Exported diagnostics include fixed proxy state. SkuyRouter
+  preferences live in skuyrouter.json; an older
   egress.json is migrated once, and old Tor/WireGuard routes are never
   silently carried over to a direct connection.
 
@@ -208,14 +224,33 @@ New in 2.0.0
   Google Slides, YouTube, Notion, Linear, Slack and Figma, plus custom
   HTTPS MCP. Connector tools are routed automatically from ordinary
   requests. Read tools run automatically with per-tool switches;
-  create/update/delete/send/upload actions require per-call
-  approval in an in-app dialog (Deny, Escape, timeout or a closed app
-  rejects). Secrets live in the OS keyring; state is stored in
+  create/update/delete/send/upload actions ask in an in-app dialog by
+  default (Deny, Allow once, Always allow; Escape, timeout or a closed
+  app rejects). Always allow can be toggled per tool or for all writes
+  of a connector in the Connectors modal, and is cleared on disconnect.
+  Secrets live in the OS keyring; state is stored in
   %APPDATA%\skuycode\connect\state.json on Windows or
   ~/.local/share/skuycode/connect/state.json on Linux. The helper is
   now a Rust binary (SKUYCODE Connect.exe / skuycode-connect) shipped
   on both Windows and Linux, replacing the old Go helper. Existing
   Go links.dat data on Windows is migrated once.
+
+  Stability and diagnostics: the Word MCP server writes only JSON-RPC on
+  stdout (logs go to stderr), runs one child generation at a time, and
+  exits cleanly when its input closes. Existing installs refresh the
+  bundled Word files without reinstalling node_modules. Browser relay
+  maintenance moves a stale staged relay back to the installed binary,
+  stops a relay that is only being probed by an extension with a
+  mismatched pairing token, and trims relay.log to 512 KiB. SkuyRouter
+  points the engine at one fixed local proxy and swaps WARP upstreams
+  behind it without restarting the engine or app; route restarts and
+  automatic rotation are deferred while sessions or streams are active,
+  and WARP traces slower than 2500 ms are rejected. Reset usage runs only
+  after an explicit confirmation warning that SKUYCODE closes and active,
+  remote, or Android sessions disconnect; it is never automatic. Export
+  logs includes sanitized fault/crash evidence, continuous-animation
+  event-loop stall records, per-server reconnect/link metrics, and
+  fixed proxy state.
 
 New in 1.9.0
   SkuyRouter replaces the old Egress router and uses Cloudflare WARP only:

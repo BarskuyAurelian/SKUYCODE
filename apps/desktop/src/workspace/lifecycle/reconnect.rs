@@ -21,6 +21,7 @@ use opencode_kit::servers::link::{Event, Link};
 use rune::Tx;
 use rune::time::Instant;
 
+use super::reconnect_metrics::{LinkMetrics, cause_of};
 use crate::{App, Route, Source};
 
 /// A short drop says nothing; the stream thread retries after 1 s (official `reconnectDelay`).
@@ -268,6 +269,8 @@ pub struct Links {
     catch_up: HashMap<ServerId, CatchUp>,
     /// Subagents whose pages were asked for again after a reconnect, by server.
     refreshing: HashMap<ServerId, HashSet<String>>,
+    /// Bounded per-server reconnect/latency counters for diagnostics.
+    metrics: HashMap<ServerId, LinkMetrics>,
     /// Cached `(health_ver, runtime_ver, checkout_ver, launch_ver, links_ver)` for `probed()`.
     probe_stamp: Cell<Option<(u64, u64, u64, u64, u64)>>,
 }
@@ -286,7 +289,14 @@ impl Links {
         self.heard.remove(server);
         self.catch_up.remove(server);
         self.refreshing.remove(server);
+        self.metrics.remove(server);
     }
+}
+
+/// Per-server reconnect diagnostics for `servers.json` (no network, no UI-thread disk I/O).
+pub fn metrics_json(s: &App, server: &str) -> serde_json::Value {
+    let links = rune::Tracked::untracked(&s.services.server_links);
+    links.metrics.get(server).cloned().unwrap_or_default().snapshot(&links.state(server), *s.clock)
 }
 
 /// The server the window is checked out on (`servers::runtime`): the key the stream's lines and
@@ -299,6 +309,17 @@ fn server_of(s: &App) -> Option<ServerId> {
 pub fn step_link(s: &mut App, server: &str, event: opencode_kit::servers::link::Event, tx: &mut Tx) -> bool {
     use opencode_kit::servers::link::Effect;
     let mut state = s.services.server_links.state(server);
+    let before = state.clone();
+    let cause = cause_of(&event);
+    let now = match &event {
+        Event::StreamDown { now, .. }
+        | Event::Unreachable { now }
+        | Event::FirstReadsSlow { now }
+        | Event::CallFailed { now }
+        | Event::CallIntercepted { now }
+        | Event::Unanswered { now, .. } => *now,
+        _ => *s.clock,
+    };
     let was_streaming = state == Link::Online && s.services.server_links.stream_open.contains(server);
     let was_signed_out = matches!(state, Link::SignedOut);
     let opened = matches!(event, Event::StreamUp);
@@ -322,7 +343,7 @@ pub fn step_link(s: &mut App, server: &str, event: opencode_kit::servers::link::
     if state == Link::Online {
         s.services.server_links.states.remove(server);
     } else {
-        s.services.server_links.states.insert(server.to_owned(), state);
+        s.services.server_links.states.insert(server.to_owned(), state.clone());
     }
     // `health::streaming` is strictly true iff a real `/api/event` SSE stream is open AND `Link`
     // is `Online` (never on `Offline -> Connecting` or probe-only `Healthy`, and always cleared on
@@ -336,6 +357,7 @@ pub fn step_link(s: &mut App, server: &str, event: opencode_kit::servers::link::
         crate::servers::health::nudge(s, &key, tx);
     }
     let mut changed = false;
+    let mut reconnect_effect = false;
     for effect in effects {
         match effect {
             Effect::Repaint => {
@@ -344,11 +366,18 @@ pub fn step_link(s: &mut App, server: &str, event: opencode_kit::servers::link::
             }
             Effect::WakeAt(at) => tx.wake_after(Duration::from_secs_f64((at - *s.clock).max(0.0))),
             Effect::Reconnect => {
+                reconnect_effect = true;
                 opencode_kit::client::Server::wake_reconnects();
                 crate::servers::health::nudge(s, &opencode_kit::servers::ServerKey::new(server), tx);
             }
         }
     }
+    s.services
+        .server_links
+        .metrics
+        .entry(server.to_owned())
+        .or_default()
+        .observe(&before, &state, cause, reconnect_effect, now);
     changed
 }
 

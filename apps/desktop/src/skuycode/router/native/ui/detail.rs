@@ -131,6 +131,14 @@ pub(super) fn diagnostics_text(s: &App) -> String {
         Backend::Warp => out.push_str(&format!("WARP proxy port: 127.0.0.1:{}\n", prefs.port)),
         Backend::Proxy => out.push_str("Proxy support: disabled (SkuyRouter uses Cloudflare WARP only)\n"),
     }
+    match crate::skuycode::router::route_proxy_state() {
+        Some((port, generation, has_upstream)) => out.push_str(&format!(
+            "Fixed local proxy: 127.0.0.1:{port} (generation {generation}, upstream {}, {})\n",
+            if has_upstream { "WARP" } else { "none" },
+            if has_upstream { "forwarding" } else { "fail-closed HTTP 502" }
+        )),
+        None => out.push_str("Fixed local proxy: not started yet\n"),
+    }
     if prefs.trusted_restore != 0 {
         out.push_str(&format!(
             "WARP trusted-network toggles switched off: {}\n",

@@ -47,9 +47,12 @@ pub struct AccountV2 {
     pub connected_at_ms: i64,
     #[serde(default)]
     pub checked_at_ms: i64,
-    /// Read-tool switches only. Missing means enabled (On); writes always ask first.
+    /// Read-tool switches only. Missing means enabled (On).
     #[serde(default)]
     pub read_tools: BTreeMap<String, bool>,
+    /// Write tools the user chose to auto-approve. Missing means ask every time.
+    #[serde(default)]
+    pub write_auto_allow: BTreeMap<String, bool>,
     #[serde(default)]
     pub scopes: Vec<String>,
 }
@@ -158,6 +161,13 @@ impl StateV2 {
             .get(provider)
             .filter(|a| a.connected)
             .is_some_and(|a| a.read_tools.get(tool).copied().unwrap_or(true))
+    }
+
+    pub fn write_tool_auto_allowed(&self, provider: &str, tool: &str) -> bool {
+        self.accounts
+            .get(provider)
+            .filter(|a| a.connected)
+            .is_some_and(|a| a.write_auto_allow.get(tool).copied().unwrap_or(false))
     }
 
     pub fn account(&self, provider: &str) -> Option<&AccountV2> {

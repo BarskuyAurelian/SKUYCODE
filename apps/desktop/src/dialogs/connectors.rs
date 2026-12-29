@@ -73,6 +73,7 @@ fn convert_tool(tool: skuycode_connect::providers::ToolSummary) -> ToolSummary {
         name: tool.name,
         description: tool.description,
         enabled: tool.enabled,
+        auto_allowed: tool.auto_allowed,
         kind: tool.kind,
     }
 }
@@ -173,6 +174,24 @@ fn run_action(seq: u64, action: Action, tx: mpsc::Sender<Msg>, waker: Option<Wak
             .map(|_| format!("Disconnected {provider}.")),
         Action::SetReadTool { provider, tool, enabled } => connect_actions::set_read_tool(&provider, &tool, enabled)
             .map(|_| format!("{} {tool}.", if enabled { "Enabled" } else { "Disabled" })),
+        Action::SetWriteAutoAllow { provider, tool, enabled } => {
+            connect_actions::set_write_auto_allow(&provider, &tool, enabled).map(|_| {
+                if enabled {
+                    format!("Always allow enabled for {tool}.")
+                } else {
+                    format!("{tool} now asks for approval.")
+                }
+            })
+        }
+        Action::SetAllWriteAutoAllow { provider, enabled } => {
+            connect_actions::set_all_writes_auto_allow(&provider, enabled).map(|_| {
+                if enabled {
+                    "All write actions now run automatically.".to_owned()
+                } else {
+                    "All write actions now ask for approval.".to_owned()
+                }
+            })
+        }
         Action::Check { provider } => connect_actions::check(&provider)
             .map(|_| format!("Access verified for {provider}.")),
         Action::ClearActivity => connect_actions::clear_activity()
@@ -298,6 +317,13 @@ struct PendingApproval {
     decision: Arc<(Mutex<Option<ApprovalDecision>>, Condvar)>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ApprovalChoice {
+    Deny,
+    AllowOnce,
+    AlwaysAllow,
+}
+
 fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
@@ -316,15 +342,47 @@ fn wake_approval_ui(broker: &ApprovalBroker) {
     }
 }
 
+fn request_auto_allowed(request: &ApprovalRequest) -> bool {
+    if request.provider_id.is_empty() {
+        return false;
+    }
+    skuycode_connect::state::StateV2::load()
+        .map(|state| state.write_tool_auto_allowed(&request.provider_id, &request.tool))
+        .unwrap_or(false)
+}
+
 fn handle_approval_request(request: ApprovalRequest) -> Result<ApprovalDecision, String> {
+    if request_auto_allowed(&request) {
+        return Ok(ApprovalDecision::allow(request.id));
+    }
     let broker = approval_broker();
     let id = request.id.clone();
+    let provider_id = request.provider_id.clone();
+    let tool = request.tool.clone();
     let decision = Arc::new((Mutex::new(None), Condvar::new()));
     let entry = Arc::new(PendingApproval {
         request,
         decision: decision.clone(),
     });
     lock_unpoisoned(&broker.pending).push_back(entry);
+    if !provider_id.is_empty()
+        && skuycode_connect::state::StateV2::load()
+            .map(|state| state.write_tool_auto_allowed(&provider_id, &tool))
+            .unwrap_or(false)
+    {
+        let removed = {
+            let mut queue = lock_unpoisoned(&broker.pending);
+            queue
+                .iter()
+                .position(|entry| entry.request.id == id)
+                .and_then(|pos| queue.remove(pos))
+                .is_some()
+        };
+        if removed {
+            wake_approval_ui(broker);
+            return Ok(ApprovalDecision::allow(id));
+        }
+    }
     wake_approval_ui(broker);
 
     let (lock, ready) = &*decision;
@@ -360,7 +418,16 @@ pub(crate) fn start_approval_broker() {
     });
 }
 
-fn resolve_approval(s: &mut App, approve: bool, tx: &mut Tx) {
+fn complete_approval(entry: &PendingApproval, decision: ApprovalDecision) {
+    let (lock, ready) = &*entry.decision;
+    let mut slot = lock_unpoisoned(lock);
+    if slot.is_none() {
+        *slot = Some(decision);
+    }
+    ready.notify_all();
+}
+
+fn resolve_approval(s: &mut App, choice: ApprovalChoice, tx: &mut Tx) {
     let broker = approval_broker();
     let shown_id = {
         let ui = s.kernel.slots.get(&APPROVAL_UI);
@@ -373,17 +440,47 @@ fn resolve_approval(s: &mut App, approve: bool, tx: &mut Tx) {
             pos.and_then(|pos| queue.remove(pos))
         };
         if let Some(entry) = entry {
-            let decision = if approve {
-                ApprovalDecision::allow(entry.request.id.clone())
-            } else {
-                ApprovalDecision::deny(entry.request.id.clone(), "Denied in SKUYCODE.")
-            };
-            let (lock, ready) = &*entry.decision;
-            let mut slot = lock_unpoisoned(lock);
-            if slot.is_none() {
-                *slot = Some(decision);
+            match choice {
+                ApprovalChoice::Deny => complete_approval(
+                    &entry,
+                    ApprovalDecision::deny(entry.request.id.clone(), "Denied in SKUYCODE."),
+                ),
+                ApprovalChoice::AllowOnce => {
+                    complete_approval(&entry, ApprovalDecision::allow(entry.request.id.clone()));
+                }
+                ApprovalChoice::AlwaysAllow => {
+                    let provider_id = entry.request.provider_id.clone();
+                    let tool = entry.request.tool.clone();
+                    let saved = if provider_id.is_empty() {
+                        Err("Unknown provider.".to_owned())
+                    } else {
+                        connect_actions::set_write_auto_allow(&provider_id, &tool, true)
+                    };
+                    match saved {
+                        Ok(_) => {
+                            complete_approval(&entry, ApprovalDecision::allow(entry.request.id.clone()));
+                            let matching = {
+                                let mut queue = lock_unpoisoned(&broker.pending);
+                                let mut matched = Vec::new();
+                                let mut keep = VecDeque::new();
+                                while let Some(pending) = queue.pop_front() {
+                                    if pending.request.provider_id == provider_id && pending.request.tool == tool {
+                                        matched.push(pending);
+                                    } else {
+                                        keep.push_back(pending);
+                                    }
+                                }
+                                *queue = keep;
+                                matched
+                            };
+                            for pending in matching {
+                                complete_approval(&pending, ApprovalDecision::allow(pending.request.id.clone()));
+                            }
+                        }
+                        Err(reason) => complete_approval(&entry, ApprovalDecision::deny(entry.request.id.clone(), reason)),
+                    }
+                }
             }
-            ready.notify_all();
         }
     }
     let was_registered = {
@@ -486,11 +583,14 @@ fn approval_layer(s: &App, cx: &rune::Cx<App>) -> Vec<El> {
     }
     card = card
         .child(
-            text("This create, update, delete, send or upload action runs only after you allow it.")
-                .font(APPROVAL_SMALL)
-                .color(p.faint)
-                .wrap()
-                .w_full(),
+            text(format!(
+                "Always allow runs future {} actions automatically. You can turn it off in Connectors.",
+                request.tool
+            ))
+            .font(APPROVAL_SMALL)
+            .color(p.faint)
+            .wrap()
+            .w_full(),
         )
         .child(
             row()
@@ -500,20 +600,26 @@ fn approval_layer(s: &App, cx: &rune::Cx<App>) -> Vec<El> {
                 .gap(8.0)
                 .child(
                     widgets::button("Deny", ButtonVariant::Ghost)
-                        .on_press(|s: &mut App, tx: &mut Tx| resolve_approval(s, false, tx))
+                        .on_press(|s: &mut App, tx: &mut Tx| resolve_approval(s, ApprovalChoice::Deny, tx))
                         .build(&k)
                         .key("connectors-approval-deny"),
                 )
                 .child(spacer())
                 .child(
+                    widgets::button("Always allow", ButtonVariant::GhostMuted)
+                        .on_press(|s: &mut App, tx: &mut Tx| resolve_approval(s, ApprovalChoice::AlwaysAllow, tx))
+                        .build(&k)
+                        .key("connectors-approval-always"),
+                )
+                .child(
                     widgets::button("Allow once", ButtonVariant::Contrast)
-                        .on_press(|s: &mut App, tx: &mut Tx| resolve_approval(s, true, tx))
+                        .on_press(|s: &mut App, tx: &mut Tx| resolve_approval(s, ApprovalChoice::AllowOnce, tx))
                         .build(&k)
                         .key("connectors-approval-allow")
                         .autofocus(),
                 ),
         )
-        .modal_tx(true, |s: &mut App, tx: &mut Tx| resolve_approval(s, false, tx));
+        .modal_tx(true, |s: &mut App, tx: &mut Tx| resolve_approval(s, ApprovalChoice::Deny, tx));
     let win = widgets::dialog_window(cx, s.effective_zoom());
     widgets::sized_modal(
         "connectors-approval",
@@ -527,7 +633,7 @@ fn approval_layer(s: &App, cx: &rune::Cx<App>) -> Vec<El> {
 
 fn approval_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.kernel.slots.get(&APPROVAL_UI).registered && ev.key == Key::Escape {
-        resolve_approval(s, false, tx);
+        resolve_approval(s, ApprovalChoice::Deny, tx);
         return true;
     }
     false
@@ -573,7 +679,7 @@ impl Feature<App> for ConnectorsFeature {
                 })
                 .above(OVERLAY_ID)
                 .with_key(approval_key)
-                .with_dismiss(|s, tx| resolve_approval(s, false, tx)),
+                .with_dismiss(|s, tx| resolve_approval(s, ApprovalChoice::Deny, tx)),
         );
     }
 }

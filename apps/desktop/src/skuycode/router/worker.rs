@@ -8,7 +8,8 @@ use serde_json::Value;
 
 use super::{
     Backend, Job, Msg, Outcome, Prefs, ProxySpec, Report, TRUSTED_ETHERNET, TRUSTED_WIFI,
-    ensure_socks_proxy_bridge, prefs_path, proxy_listening, stop_bridges, trusted_mask_label,
+    ensure_socks_proxy_bridge, prefs_path, proxy_listening, route_proxy_clear,
+    route_proxy_set_warp, stop_bridges, trusted_mask_label,
 };
 use crate::rotation_guard;
 use crate::usage::probe::{self as usage_probe, Usage};

@@ -51,6 +51,7 @@ pub struct ToolSummary {
     pub name: String,
     pub description: String,
     pub enabled: bool,
+    pub auto_allowed: bool,
     pub kind: String,
 }
 

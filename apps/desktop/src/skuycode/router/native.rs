@@ -9,7 +9,10 @@ use opencode_ui::{
 use rune::{El, Key, Tx, row, spacer, text};
 use rune_kit::ButtonVariant;
 
-use super::{Backend, Job, Msg, Outcome, Prefs, Report, load_prefs, save_prefs, worker::run_job};
+use super::{
+    Backend, Job, Msg, Outcome, Prefs, Report, load_prefs, route_proxy_clear, route_proxy_set_warp,
+    save_prefs, worker::run_job,
+};
 use crate::{App, pickers::PickerHost as _, rotation_guard};
 
 mod auto_budget;
@@ -45,6 +48,15 @@ impl Default for Phase {
     }
 }
 
+/// Explicit state for an engine restart requested by a completed route job. Restarts are
+/// deferred while sessions/streams are active instead of interrupting remote work.
+#[derive(Default)]
+enum PendingRestart {
+    #[default]
+    None,
+    Deferred { message: String },
+}
+
 #[derive(Default)]
 struct RouterState {
     open: bool,
@@ -78,6 +90,8 @@ struct RouterState {
     last_cooldown_check_ms: i64,
     /// Persistent per-hold automatic recovery budget (attempts, backoff anchor, last error).
     auto_budget: auto_budget::AutoBudget,
+    /// A route-driven engine restart waiting for active sessions/streams to settle.
+    pending_restart: PendingRestart,
 }
 
 fn refresh_cooldown_state(state: &mut RouterState, wall: i64, force: bool) -> bool {
@@ -487,8 +501,18 @@ fn clear_free_limit(s: &mut App) {
     crate::free_limit::clear(s);
 }
 
-fn restart_engine(_s: &mut App) -> bool {
+fn restart_engine_now() -> bool {
     crate::servers::sidecar::restart_service()
+}
+
+/// Explicit user restart from the SkuyRouter dialog. Still respects active work so a manual
+/// route tweak cannot silently cut an in-flight session; the caller sees `false` and no restart
+/// is queued unless it came from a route job.
+fn restart_engine(s: &App) -> bool {
+    if crate::keep_awake::has_active_work(s) {
+        return false;
+    }
+    restart_engine_now()
 }
 
 fn report_alive(outcome_ok: bool, enable_routing: bool, report: Option<&Report>) -> Option<bool> {

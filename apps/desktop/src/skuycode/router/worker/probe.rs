@@ -5,6 +5,15 @@ use super::*;
 pub(crate) struct Trace {
     pub(crate) ip: String,
     pub(crate) warp: String,
+    /// Measured round-trip of the winning trace probe, used to reject slow WARP exits.
+    pub(crate) latency_ms: u64,
+}
+
+/// Interactive ceiling for a WARP candidate trace; slower exits are skipped during verify/rotate.
+pub(crate) const WARP_CANDIDATE_MAX_MS: u64 = 2_500;
+
+fn elapsed_ms(started: Instant) -> u64 {
+    started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64
 }
 
 impl Trace {
@@ -15,6 +24,15 @@ impl Trace {
     /// Any complete Cloudflare trace: the probe reached the internet and Cloudflare answered.
     pub(crate) fn is_complete(&self) -> bool {
         !self.ip.is_empty() && !self.warp.is_empty()
+    }
+
+    /// A usable interactive WARP candidate (correct exit and low enough trace latency).
+    pub(crate) fn is_fast_warp(&self) -> bool {
+        self.is_warp() && self.latency_ms <= WARP_CANDIDATE_MAX_MS
+    }
+
+    pub(crate) fn too_slow(&self) -> bool {
+        self.latency_ms > WARP_CANDIDATE_MAX_MS
     }
 }
 
@@ -78,6 +96,7 @@ pub(crate) fn probe_ureq(route: &Route, timeout: Duration) -> Result<Trace, Stri
     let proxy = ureq::Proxy::new(&proxy_url)
         .map_err(|err| format!("invalid proxy address: {}", brief(&err.to_string())))?;
     let agent = net_trust::build_agent(base.proxy(Some(proxy)).build());
+    let started = Instant::now();
     let mut response = agent
         .get(TRACE_URL)
         .header("Accept", "text/plain")
@@ -98,7 +117,7 @@ pub(crate) fn probe_ureq(route: &Route, timeout: Duration) -> Result<Trace, Stri
     if ip.is_empty() || warp.is_empty() {
         return Err("trace reply was incomplete".into());
     }
-    Ok(Trace { ip, warp })
+    Ok(Trace { ip, warp, latency_ms: elapsed_ms(started) })
 }
 
 pub(crate) fn curl_reason(code: Option<i32>) -> String {
@@ -166,10 +185,12 @@ pub(crate) fn probe_curl(route: &Route, scheme: &str, timeout: Duration) -> Resu
         "\n__skuycode_http=%{http_code}__".into(),
         TRACE_URL.into(),
     ]);
+    let started = Instant::now();
     let output = command
         .args(&args)
         .output()
         .map_err(|err| format!("could not start {}: {}", curl_program(), brief(&err.to_string())))?;
+    let latency_ms = elapsed_ms(started);
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     if output.status.code() != Some(0) {
@@ -196,7 +217,7 @@ pub(crate) fn probe_curl(route: &Route, scheme: &str, timeout: Duration) -> Resu
     if ip.is_empty() || warp.is_empty() {
         return Err("trace reply was incomplete".into());
     }
-    Ok(Trace { ip, warp })
+    Ok(Trace { ip, warp, latency_ms })
 }
 
 pub(crate) fn attempt_timeout(deadline: Instant, max_each: Duration) -> Option<Duration> {
@@ -244,8 +265,10 @@ pub(crate) struct Verdict {
 }
 
 impl Verdict {
+    /// True when the route reaches a WARP exit inside the interactive latency budget; a slow
+    /// trace is reported through `detail` and treated as unhealthy so callers fail closed.
     pub(crate) fn route_ok(&self) -> bool {
-        self.trace.is_warp()
+        self.trace.is_fast_warp()
     }
 
     /// True when the probe reached the internet through the configured route (WARP not required).
@@ -272,18 +295,26 @@ pub(crate) fn verify_with(route: Route, budget: Duration, max_each: Duration, re
     loop {
         match probe_route(route.clone(), deadline, max_each) {
             Ok(found) => {
-                if found.is_complete() && (!require_warp || found.is_warp()) {
+                let wants = found.is_complete() && (!require_warp || found.is_warp());
+                if wants && !found.too_slow() {
                     return Verdict { trace: found, detail: String::new() };
                 }
-                detail = match route {
-                    Route::Proxy(port) => format!(
-                        "Traffic reached 127.0.0.1:{port} but not Cloudflare WARP (warp={}).",
-                        if found.warp.is_empty() { "missing" } else { &found.warp }
-                    ),
-                    Route::Url(_) => format!(
-                        "Traffic reached the configured proxy but not Cloudflare WARP (warp={}).",
-                        if found.warp.is_empty() { "missing" } else { &found.warp }
-                    ),
+                detail = if wants {
+                    format!(
+                        "Cloudflare WARP answered too slowly ({} ms > {} ms).",
+                        found.latency_ms, WARP_CANDIDATE_MAX_MS
+                    )
+                } else {
+                    match route {
+                        Route::Proxy(port) => format!(
+                            "Traffic reached 127.0.0.1:{port} but not Cloudflare WARP (warp={}).",
+                            if found.warp.is_empty() { "missing" } else { &found.warp }
+                        ),
+                        Route::Url(_) => format!(
+                            "Traffic reached the configured proxy but not Cloudflare WARP (warp={}).",
+                            if found.warp.is_empty() { "missing" } else { &found.warp }
+                        ),
+                    }
                 };
                 trace = found;
             }

@@ -140,6 +140,7 @@ pub fn connect(raw_token: Option<&str>) -> Result<String, String> {
                 connected_at_ms: state::now_ms(),
                 checked_at_ms: 0,
                 read_tools: Default::default(),
+                write_auto_allow: Default::default(),
                 scopes: vec!["GitHub token account".to_owned()],
             },
         );

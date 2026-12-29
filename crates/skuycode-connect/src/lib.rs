@@ -1,8 +1,8 @@
 //! SKUYCODE Connect 2.0 core.
 //!
 //! Native provider connectors, OS-keyring token storage, OAuth PKCE loopback sign-in,
-//! read/write tool packs, per-call CRUD approval over a local IPC broker, and the thin
-//! newline-delimited MCP stdio server (`SKUYCODE Connect.exe serve`).
+//! read/write tool packs, CRUD approval (with optional user-enabled Always allow) over a
+//! local IPC broker, and the thin newline-delimited MCP stdio server (`SKUYCODE Connect.exe serve`).
 
 #![cfg_attr(not(target_os = "windows"), forbid(unsafe_code))]
 #![cfg_attr(target_os = "windows", allow(unsafe_code))]

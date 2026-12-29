@@ -454,11 +454,64 @@ pub(crate) fn stop_bridges() {
     if let Ok(mut guard) = SOCKS_BRIDGES.lock() {
         guard.clear();
     }
+    route_proxy_clear();
+}
+
+/// The one stable loopback proxy the bundled engine is pointed at while routing is on. Its
+/// listener stays alive for the app session; WARP rotation swaps the upstream generation behind
+/// it so the running engine never has to be restarted for a route change.
+#[cfg(not(target_arch = "wasm32"))]
+static ROUTE_PROXY: std::sync::Mutex<Option<std::sync::Arc<skuycode_router::bridge::FixedProxy>>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(not(target_arch = "wasm32"))]
+fn ensure_route_proxy() -> Result<std::sync::Arc<skuycode_router::bridge::FixedProxy>, String> {
+    let mut guard = ROUTE_PROXY
+        .lock()
+        .map_err(|_| "The local router proxy is unavailable.".to_owned())?;
+    if let Some(proxy) = guard.as_ref()
+        && proxy.is_running()
+    {
+        return Ok(std::sync::Arc::clone(proxy));
+    }
+    let proxy = std::sync::Arc::new(skuycode_router::bridge::FixedProxy::start(0)?);
+    *guard = Some(std::sync::Arc::clone(&proxy));
+    Ok(proxy)
+}
+
+/// Points the fixed local proxy at Cloudflare WARP's local proxy port. Called only after a real
+/// WARP trace confirmed the tunnel is healthy.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn route_proxy_set_warp(port: u16) {
+    if let Ok(proxy) = ensure_route_proxy() {
+        proxy.set_http_upstream("127.0.0.1", port);
+    }
+}
+
+/// Clears the fixed local proxy's upstream so all engine connections fail closed with HTTP 502.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn route_proxy_clear() {
+    if let Ok(guard) = ROUTE_PROXY.lock()
+        && let Some(proxy) = guard.as_ref()
+    {
+        proxy.clear_upstream();
+    }
+}
+
+/// Fixed loopback proxy state for diagnostics, when the proxy has been started:
+/// `(port, generation, has_upstream)`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn route_proxy_state() -> Option<(u16, u64, bool)> {
+    let guard = ROUTE_PROXY.lock().ok()?;
+    guard
+        .as_ref()
+        .filter(|proxy| proxy.is_running())
+        .map(|proxy| (proxy.port(), proxy.generation(), proxy.has_upstream()))
 }
 
 /// Shared WARP / route / identity helpers used by the usage guard, UI and reset worker.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use worker::{Route, resolve_cli, warp_managed};
+pub(crate) use worker::Route;
 
 /// `NO_PROXY`/`no_proxy` entries that keep loopback direct while dropping any `*` wildcard, which
 /// would otherwise make the bundled engine bypass the proxy entirely.
@@ -540,19 +593,24 @@ fn fail_closed_env(env: &mut BTreeMap<String, String>) {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn apply_env(env: &mut BTreeMap<String, String>) {
     let prefs = load_prefs();
-    if !prefs.enabled {
+    if !prefs.enabled || prefs.backend != Backend::Warp {
         clear_router_env(env);
-        return;
-    }
-    if prefs.needs_attention.is_some() {
-        fail_closed_env(env);
+        route_proxy_clear();
         return;
     }
     // Cloudflare WARP only; any stored Proxy backend is backed up and disabled by `load_prefs`.
-    if proxy_listening(prefs.port) {
-        set_proxy_env(env, format!("http://127.0.0.1:{}", prefs.port));
-    } else {
-        fail_closed_env(env);
+    // The engine always talks to the fixed SkuyRouter local proxy. Its upstream is set only when
+    // the WARP route is ready; otherwise it fails closed with HTTP 502 and never goes direct.
+    match ensure_route_proxy() {
+        Ok(proxy) => {
+            if prefs.needs_attention.is_none() && proxy_listening(prefs.port) {
+                proxy.set_http_upstream("127.0.0.1", prefs.port);
+            } else {
+                proxy.clear_upstream();
+            }
+            set_proxy_env(env, format!("http://127.0.0.1:{}", proxy.port()));
+        }
+        Err(_) => fail_closed_env(env),
     }
 }
 

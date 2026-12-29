@@ -1,8 +1,8 @@
 //! Tool catalog shared by the MCP server, provider implementations, and the native modal.
 //!
 //! The original twelve read-only tools keep their exact names and arguments for compatibility.
-//! Read tools run without a prompt once the provider is connected; every write/CRUD tool requires
-//! per-call approval from the running SKUYCODE app.
+//! Read tools run without a prompt once the provider is connected; write/CRUD tools ask the
+//! running SKUYCODE app for approval unless the user enabled Always allow for that tool.
 
 use serde::{Deserialize, Serialize};
 

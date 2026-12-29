@@ -1,8 +1,12 @@
-//! Reset usage: closes SKUYCODE, opens a small console supervisor that runs this executable's
-//! `--usage-reset-worker` mode (which runs SkuyRouter's Cloudflare WARP-only recovery, verifies
-//! with the bundled CLI that free usage works again, clears only the saved free-tier sign-in
-//! after verified success, and relaunches SKUYCODE), then sends `continue`
-//! in the session that was open.
+//! Reset usage: an explicit user action that closes SKUYCODE, opens a small console supervisor
+//! that runs this executable's `--usage-reset-worker` mode (which runs SkuyRouter's Cloudflare
+//! WARP-only recovery, verifies with the bundled CLI that free usage works again, clears only
+//! the saved free-tier sign-in after verified success, and relaunches SKUYCODE), then sends
+//! `continue` in the session that was open.
+//!
+//! Reset usage never runs automatically: closing the app would drop open turns and remote
+//! sessions, so the button always opens a confirmation dialog that warns about that disconnect
+//! before the supervisor starts.
 //!
 //! Markers live next to the app database (`crate::dirs::data()`):
 //! - `usage-reset-pending.json`: `{ "startedAt": ms, "session": id | null }` written on press.
@@ -13,12 +17,18 @@ use std::path::Path;
 use std::time::Duration;
 
 use opencode_kernel::{Feature, KernelBuilder, Slot};
+use opencode_ui::dialog::TITLE;
 use opencode_ui::focus::FocusExt as _;
 use opencode_ui::palette::Pal;
 use opencode_ui::style::UI_MED;
-use rune::{Easing, El, Shadow, ShadowBeat, ShadowSequence, Tx, row, text};
+use opencode_ui::widgets::{
+    BODY, DialogKind, DialogSize, Fit, button as widget_button, danger_surface, dialog_card, dialog_window, sized_modal,
+};
+use rune::{Cx, Easing, El, Shadow, ShadowBeat, ShadowSequence, Tx, col, row, spacer, text};
+use rune_kit::ButtonVariant;
 use serde_json::{Value, json};
 
+use crate::palette::kit;
 use crate::pickers::PickerHost as _;
 use crate::{App, Route, Source};
 
@@ -28,8 +38,8 @@ use launch::spawn;
 const PENDING_FILE: &str = "usage-reset-pending.json";
 const RESULT_FILE: &str = "usage-reset-result.json";
 const CONTINUE_FILE: &str = "usage-reset-continue.json";
-/// Consecutive automatic reset attempts tracked for the current free-tier hold.
-const AUTO_FILE: &str = "usage-reset-auto.json";
+/// Overlay stack identifier for the Reset usage confirmation dialog.
+pub const OVERLAY_ID: &str = "dialog.usage_reset_confirm";
 
 /// A pending marker older than this without a result came from an interrupted reset.
 const PENDING_STALE_MS: i64 = 45 * 60_000;
@@ -37,17 +47,6 @@ const PENDING_STALE_MS: i64 = 45 * 60_000;
 const CONTINUE_TIMEOUT_MS: i64 = 180_000;
 /// How many times a withheld auto-continue submit is retried before stopping.
 const CONTINUE_ATTEMPTS: u32 = 12;
-/// After a successful automatic reset, wait this long before another one can start, so an
-/// immediate relapse cannot restart the app in a tight loop.
-const AUTO_SUCCESS_GAP_MS: i64 = 90_000;
-/// Automatic reset attempts allowed for the same hold before leaving the panel to the user.
-const AUTO_MAX_FAILURES: u32 = 4;
-/// Backoff between failed automatic reset attempts: 1, 2, 4, then 8 minutes.
-const AUTO_RETRY_BASE_MS: i64 = 60_000;
-const AUTO_RETRY_MAX_MS: i64 = 8 * 60_000;
-/// The automatic check reads small state files, so re-evaluate at most this often while a hold is
-/// showing instead of on every frame tick.
-const AUTO_CHECK_MS: i64 = 250;
 
 pub(crate) static USAGE_RESET: Slot<UsageReset> = Slot::new();
 
@@ -60,78 +59,51 @@ struct Continue {
     attempts: u32,
 }
 
-#[derive(Clone, Debug, Default)]
-struct AutoState {
-    failures: u32,
-    last_attempt_at: i64,
-    last_ok_at: i64,
-    hold: String,
+/// Explicit Reset usage confirmation dialog state: `Closed` or asking the user to confirm.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Confirm {
+    #[default]
+    Closed,
+    Asking,
 }
 
-fn read_auto(path: &Path) -> AutoState {
-    let Ok(text) = std::fs::read_to_string(path) else { return AutoState::default() };
-    let Ok(value) = serde_json::from_str::<Value>(&text) else { return AutoState::default() };
-    AutoState {
-        failures: value["failures"].as_u64().unwrap_or(0).min(u64::from(u32::MAX)) as u32,
-        last_attempt_at: value["lastAttemptAt"].as_i64().unwrap_or(0),
-        last_ok_at: value["lastOkAt"].as_i64().unwrap_or(0),
-        hold: value["hold"].as_str().unwrap_or("").to_owned(),
+pub enum ConfirmEvent {
+    Asked,
+    Cancelled,
+    Confirmed,
+}
+
+enum ConfirmEffect {
+    Opened,
+    Closed,
+    StartReset,
+}
+
+fn step_confirm(state: &mut Confirm, event: ConfirmEvent) -> Vec<ConfirmEffect> {
+    match (*state, event) {
+        (Confirm::Closed, ConfirmEvent::Asked) => {
+            *state = Confirm::Asking;
+            vec![ConfirmEffect::Opened]
+        }
+        (Confirm::Asking, ConfirmEvent::Asked) => vec![],
+        (Confirm::Asking, ConfirmEvent::Cancelled) => {
+            *state = Confirm::Closed;
+            vec![ConfirmEffect::Closed]
+        }
+        (Confirm::Asking, ConfirmEvent::Confirmed) => {
+            *state = Confirm::Closed;
+            vec![ConfirmEffect::Closed, ConfirmEffect::StartReset]
+        }
+        (Confirm::Closed, ConfirmEvent::Cancelled | ConfirmEvent::Confirmed) => vec![],
     }
-}
-
-fn write_auto(path: &Path, state: &AutoState) {
-    let value = json!({
-        "failures": state.failures,
-        "lastAttemptAt": state.last_attempt_at,
-        "lastOkAt": state.last_ok_at,
-        "hold": state.hold,
-    });
-    let _ = std::fs::write(path, value.to_string());
-}
-
-fn hold_key(hold: Option<Option<i64>>) -> String {
-    match hold {
-        Some(Some(at)) => at.to_string(),
-        Some(None) => "unknown".to_owned(),
-        None => String::new(),
-    }
-}
-
-fn auto_retry_ms(failures: u32) -> i64 {
-    let shift = failures.saturating_sub(1).min(4);
-    (AUTO_RETRY_BASE_MS << shift).min(AUTO_RETRY_MAX_MS)
-}
-
-/// Records that a reset attempt is starting so a crash or a failed worker is counted and backed
-/// off instead of being retried in a tight loop.
-fn record_attempt(data: &Path, s: &App) {
-    let path = data.join(AUTO_FILE);
-    let mut auto = read_auto(&path);
-    let key = hold_key(crate::free_limit::hold_reset(s));
-    if auto.hold != key {
-        auto.failures = 0;
-    }
-    auto.hold = key;
-    auto.failures = auto.failures.saturating_add(1);
-    auto.last_attempt_at = *s.now_ms;
-    write_auto(&path, &auto);
-}
-
-fn record_success(data: &Path, now: i64) {
-    let path = data.join(AUTO_FILE);
-    let mut auto = read_auto(&path);
-    auto.failures = 0;
-    auto.last_ok_at = now;
-    auto.hold.clear();
-    write_auto(&path, &auto);
 }
 
 #[derive(Default)]
 pub struct UsageReset {
     continue_session: Option<Continue>,
     loaded: bool,
-    /// When the automatic reset supervisor last evaluated the active hold.
-    auto_checked_at: i64,
+    /// Explicit confirmation dialog before closing the app for a manual Reset usage.
+    confirm: Confirm,
     /// End of the shared Cloudflare WARP registration cooldown (epoch ms), or 0 when rotation is
     /// allowed.
     cooldown_until: i64,
@@ -230,12 +202,45 @@ pub(crate) fn button(s: &App, p: &Pal) -> El {
     if !s.effective_reduced_motion_now() {
         el = el.shadow_sequence(ShadowSequence::new(RESET_GLOW).repeating().fps(30.0));
     }
-    el.on_press(|s: &mut App, tx: &mut Tx| start(s, tx))
+    el.on_press(|s: &mut App, tx: &mut Tx| ask(s, tx))
         .child(text("Reset usage").font(UI_MED).color(p.on_fill))
 }
 
-/// Reset usage press: write the pending marker, open the reset console, then quit so the worker
-/// can stop the engine, recover a working Cloudflare WARP exit, verify free usage and relaunch.
+/// Reset usage press: opens the confirmation dialog first. Reset usage closes SKUYCODE, which
+/// disconnects open turns and remote sessions, so it only runs after an explicit confirm.
+pub(crate) fn ask(s: &mut App, tx: &mut Tx) {
+    dispatch_confirm(s, ConfirmEvent::Asked, tx);
+    tx.animated();
+}
+
+pub(crate) fn cancel(s: &mut App, tx: &mut Tx) {
+    dispatch_confirm(s, ConfirmEvent::Cancelled, tx);
+    tx.animated();
+}
+
+fn dispatch_confirm(s: &mut App, event: ConfirmEvent, tx: &mut Tx) {
+    let effects = {
+        let slot = s.kernel.slots.get_mut(&USAGE_RESET);
+        step_confirm(&mut slot.confirm, event)
+    };
+    for effect in effects {
+        tx.instant();
+        match effect {
+            ConfirmEffect::Opened => {
+                let return_focus = tx.focused().map(str::to_owned);
+                opencode_kernel::AppOverlays::on_overlay_opened(s, OVERLAY_ID, return_focus);
+            }
+            ConfirmEffect::Closed => {
+                opencode_kernel::AppOverlays::on_overlay_closed(s, OVERLAY_ID);
+            }
+            ConfirmEffect::StartReset => start(s, tx),
+        }
+    }
+}
+
+/// Reset usage confirm: write the pending marker, open the reset console, then quit so the
+/// worker can stop the engine, recover a working Cloudflare WARP exit, verify free usage and
+/// relaunch.
 pub(crate) fn start(s: &mut App, tx: &mut Tx) {
     if let Err(message) = start_inner(s, tx) {
         crate::status_toast::fail(s, "Reset usage", message);
@@ -250,11 +255,6 @@ fn start_inner(s: &mut App, tx: &mut Tx) -> Result<(), String> {
             return Err(crate::rotation_guard::wait_message(&cd, now));
         }
     }
-    let data = crate::dirs::data();
-    let prev = data.as_ref().map(|d| read_auto(&d.join(AUTO_FILE)));
-    if let Some(data) = &data {
-        record_attempt(data, s);
-    }
     match spawn(s) {
         Ok(()) => {
             let slot = s.kernel.slots.get_mut(&USAGE_RESET);
@@ -263,12 +263,7 @@ fn start_inner(s: &mut App, tx: &mut Tx) -> Result<(), String> {
             tx.quit();
             Ok(())
         }
-        Err(message) => {
-            if let (Some(data), Some(prev)) = (&data, prev) {
-                write_auto(&data.join(AUTO_FILE), &prev);
-            }
-            Err(message)
-        }
+        Err(message) => Err(message),
     }
 }
 
@@ -424,7 +419,6 @@ fn poll_markers(s: &mut App, tx: &mut Tx, data: &Path) -> bool {
             .trim()
             .to_owned();
         if ok {
-            record_success(&data, *s.now_ms);
             crate::free_limit::clear(s);
             let session = pending
                 .as_ref()
@@ -500,7 +494,7 @@ fn poll_markers(s: &mut App, tx: &mut Tx, data: &Path) -> bool {
         slot.continue_session.clone()
     };
     let Some(mut armed) = armed else {
-        return auto_poll(s, tx, &data);
+        return false;
     };
 
     if *s.now_ms < armed.ready_at {
@@ -537,100 +531,65 @@ fn poll_markers(s: &mut App, tx: &mut Tx, data: &Path) -> bool {
     false
 }
 
-/// Whether SkuyRouter can run automatic recovery from the free-limit panel. When Auto-recover is
-/// on and a personal (non-managed) Cloudflare WARP client exists, the in-app SkuyRouter
-/// orchestrator owns automatic recovery (routing may be Off; a verified WARP exit turns it on),
-/// so the reset worker does not run automatically. The reset worker path only remains when
-/// Auto-recover is off or WARP cannot be used, while manual Reset usage / Retry recovery stays
-/// available.
-#[cfg(any(target_os = "windows", target_os = "linux"))]
-fn auto_backend_ok() -> bool {
-    let prefs = crate::skuycode::router::load_prefs();
-    let warp = warp_auto_allowed();
-    if prefs.auto && warp {
-        return false;
+/// Confirmation dialog view shown above the free-limit panel. Closing or Escape cancels without
+/// touching the running app or its sessions.
+pub(crate) fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
+    if s.kernel.slots.get(&USAGE_RESET).confirm != Confirm::Asking {
+        return vec![];
     }
-    warp
-}
-
-#[cfg(not(any(target_os = "windows", target_os = "linux")))]
-fn auto_backend_ok() -> bool {
-    false
-}
-
-#[cfg(any(target_os = "windows", target_os = "linux"))]
-fn warp_auto_allowed() -> bool {
-    static ALLOWED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ALLOWED.get_or_init(|| {
-        let Some(cli) = crate::skuycode::router::resolve_cli() else { return true };
-        crate::skuycode::router::warp_managed(&cli) != Some(true)
-    })
-}
-
-/// Starts a full Reset usage automatically when the free-tier hold appears on a backend the
-/// worker can rotate. Attempts are persisted per hold with exponential backoff and a hard cap so
-/// a failing reset never restart-loops; after a verified success the next automatic reset waits
-/// out a short success gap. Returns whether the UI changed.
-fn auto_poll(s: &mut App, tx: &mut Tx, data: &Path) -> bool {
-    let Some(hold) = crate::free_limit::hold_reset(s) else { return false };
-    if !crate::free_limit::active(s) || !matches!(*s.route, Route::Session { .. }) {
-        return false;
-    }
-    let now = *s.now_ms;
-    {
-        let slot = s.kernel.slots.get_mut(&USAGE_RESET);
-        if slot.auto_checked_at > 0 && now >= slot.auto_checked_at && now - slot.auto_checked_at < AUTO_CHECK_MS {
-            tx.wake_after(Duration::from_millis(AUTO_CHECK_MS as u64));
-            return false;
-        }
-        slot.auto_checked_at = now;
-    }
-    if !auto_backend_ok() {
-        return false;
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let now_ms = crate::rotation_guard::now_ms();
-        if let Some(cd) = crate::rotation_guard::active(now_ms) {
-            let wait = (cd.until - now_ms).clamp(250, 30_000) as u64;
-            tx.wake_after(Duration::from_millis(wait));
-            return false;
-        }
-    }
-    let path = data.join(AUTO_FILE);
-    let key = hold_key(Some(hold));
-    let mut auto = read_auto(&path);
-    if auto.hold != key {
-        auto.failures = 0;
-        auto.last_attempt_at = 0;
-        auto.hold = key;
-    }
-    if auto.failures >= AUTO_MAX_FAILURES {
-        return false;
-    }
-    let wait_until = if auto.failures > 0 {
-        auto.last_attempt_at.saturating_add(auto_retry_ms(auto.failures))
-    } else if auto.last_ok_at > 0 {
-        auto.last_ok_at.saturating_add(AUTO_SUCCESS_GAP_MS)
-    } else {
-        0
-    };
-    if now < wait_until {
-        let wait = (wait_until - now).clamp(50, 30_000) as u64;
-        tx.wake_after(Duration::from_millis(wait));
-        return false;
-    }
-    crate::status_toast::say(s, "Usage limit", "Free limit reached. Resetting usage automatically…");
-    match start_inner(s, tx) {
-        Ok(()) => true,
-        Err(message) => {
-            auto.failures = auto.failures.saturating_add(1);
-            auto.last_attempt_at = now;
-            write_auto(&path, &auto);
-            crate::status_toast::fail(s, "Reset usage", message);
-            true
-        }
-    }
+    let k = &kit(p);
+    let title = "Reset usage?";
+    let keep = widget_button("Cancel", ButtonVariant::Ghost)
+        .on_press(|s: &mut App, tx: &mut Tx| cancel(s, tx))
+        .build(k)
+        .key("usage-reset-cancel")
+        .autofocus();
+    let reset = widget_button("Reset usage", ButtonVariant::Danger)
+        .on_press(|s: &mut App, tx: &mut Tx| {
+            dispatch_confirm(s, ConfirmEvent::Confirmed, tx);
+            tx.animated();
+        })
+        .build(k)
+        .key("usage-reset-confirm");
+    let card = dialog_card(p, DialogKind::Form)
+        .key("usage-reset-card")
+        .role("alertdialog")
+        .label(title)
+        .clip_soft(0.0)
+        .modal_tx(true, |s: &mut App, tx: &mut Tx| cancel(s, tx))
+        .child(
+            col()
+                .key("usage-reset-header")
+                .w_full()
+                .padding(16.0)
+                .gap(4.0)
+                .child(text(title).font(TITLE).color(p.text).wrap().w_full())
+                .child(
+                    text("SKUYCODE closes, recovers a working Cloudflare WARP exit, verifies free usage, then reopens and continues this chat.")
+                        .font(BODY)
+                        .color(p.muted)
+                        .wrap()
+                        .w_full(),
+                )
+                .child(
+                    text("Active sessions are interrupted: open turns, running tools, and remote or Android connections disconnect while SKUYCODE restarts.")
+                        .font(BODY)
+                        .color(p.warning)
+                        .wrap()
+                        .w_full(),
+                ),
+        )
+        .child(
+            row()
+                .key("usage-reset-footer")
+                .w_full()
+                .padding(16.0)
+                .gap(8.0)
+                .child(spacer())
+                .child(keep)
+                .child(danger_surface(p, reset)),
+        );
+    sized_modal("usage-reset-dialog", p, DialogSize::Normal, Fit::Content, dialog_window(cx, s.effective_zoom()), card)
 }
 
 /// Kernel feature registration for Reset usage: its button state plus the marker poll that
@@ -644,6 +603,14 @@ impl Feature<App> for UsageResetFeature {
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder.register_slot(&USAGE_RESET);
+        builder.register_overlay(
+            opencode_kernel::OverlayRegistration::<App>::new(OVERLAY_ID)
+                .with_render(crate::overlays::layer::ELEVATED_DIALOG, |s, cx| {
+                    let p = &crate::palette::pal(s.dark(cx));
+                    view(s, p, cx)
+                })
+                .with_dismiss(cancel),
+        );
         builder
             .schedule(crate::tick::stage::INGEST_HYDRATE, "usage_reset.poll", poll)
             .after("free_limit.poll");

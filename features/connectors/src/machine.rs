@@ -31,6 +31,7 @@ pub enum BusyKind {
     Connect,
     Disconnect,
     SetReadTool,
+    SetWriteAutoAllow,
     Check,
     ClearActivity,
     RemoteAdd,
@@ -55,6 +56,8 @@ pub enum Action {
     GoogleSignIn { provider: String, client_json: Option<String> },
     Disconnect { provider: String },
     SetReadTool { provider: String, tool: String, enabled: bool },
+    SetWriteAutoAllow { provider: String, tool: String, enabled: bool },
+    SetAllWriteAutoAllow { provider: String, enabled: bool },
     Check { provider: String },
     ClearActivity,
     RemoteAdd { name: String, url: String },
@@ -81,6 +84,8 @@ pub enum Event {
     GoogleSignIn,
     Disconnect,
     ToggleReadTool { provider: String, tool: String, enabled: bool },
+    ToggleWriteAutoAllow { provider: String, tool: String, enabled: bool },
+    ToggleAllWriteAutoAllow { provider: String, enabled: bool },
     Check,
     ClearActivity,
     AddCurated { id: String, url: String },
@@ -440,6 +445,34 @@ pub fn step(state: &mut Connectors, event: Event) -> Vec<Effect> {
                     kind: BusyKind::SetReadTool,
                     provider,
                     label: format!("Updating {tool}…"),
+                },
+            )
+        }
+        Event::ToggleWriteAutoAllow { provider, tool, enabled } => {
+            if !matches!(state.phase, Phase::Idle) {
+                return Vec::new();
+            }
+            start(
+                state,
+                Action::SetWriteAutoAllow { provider: provider.clone(), tool: tool.clone(), enabled },
+                Phase::Busy {
+                    kind: BusyKind::SetWriteAutoAllow,
+                    provider,
+                    label: format!("Updating {tool}."),
+                },
+            )
+        }
+        Event::ToggleAllWriteAutoAllow { provider, enabled } => {
+            if !matches!(state.phase, Phase::Idle) {
+                return Vec::new();
+            }
+            start(
+                state,
+                Action::SetAllWriteAutoAllow { provider: provider.clone(), enabled },
+                Phase::Busy {
+                    kind: BusyKind::SetWriteAutoAllow,
+                    provider,
+                    label: "Updating write permissions.".to_owned(),
                 },
             )
         }

@@ -98,6 +98,7 @@ pub(super) fn migrate_legacy() -> Result<Option<StateV2>, String> {
                     connected_at_ms,
                     checked_at_ms: 0,
                     read_tools,
+                    write_auto_allow: BTreeMap::new(),
                     scopes: Vec::new(),
                 },
             );

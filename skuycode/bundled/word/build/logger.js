@@ -15,10 +15,11 @@ export function runWithTraceId(traceId, fn) {
     return als.run({ traceId, logs: [] }, fn);
 }
 export function createRootLogger() {
+    // stdout is the MCP JSON-RPC channel; every diagnostic must go to stderr.
     const raw = pino({
         name: "word-mcp",
         level: process.env.LOG_LEVEL ?? "info",
-    });
+    }, pino.destination(2));
     return alsAware(raw);
 }
 export function createModuleLogger(root, module) {

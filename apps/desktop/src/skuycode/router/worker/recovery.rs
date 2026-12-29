@@ -27,7 +27,9 @@ fn try_warp_recovery(prefs: &Prefs, step: &dyn Fn(Msg)) -> Result<Outcome, Strin
     let mut outcome = warp_rotate(prefs, step);
     if outcome.ok {
         outcome.enable_routing = true;
-        outcome.restart_engine = true;
+        // The fixed local proxy swaps its upstream generation in place, so an already running
+        // routed engine needs no restart. Only turning routing on for a direct engine needs one.
+        outcome.restart_engine = !prefs.enabled;
         Ok(outcome)
     } else {
         Err(outcome.summary)

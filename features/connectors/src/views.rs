@@ -171,13 +171,44 @@ fn provider_detail<H: ConnectorsHost + 'static>(s: &H, p: &Pal, data: &Snapshot,
     panel = panel.child(group_title(
         p,
         "Write actions",
-        "Every create, update, delete, send and upload asks for your approval in a dialog before it runs.",
+        "Write actions ask for approval by default. Turn on Always allow to let a tool run automatically; turn it off anytime.",
     ));
     if provider.write_tools.is_empty() {
         panel = panel.child(text("No write actions for this provider.").font(SMALL).color(p.faint));
+    } else {
+        let all_allowed = provider.write_tools.iter().all(|tool| tool.auto_allowed);
+        let provider_id = provider.id.clone();
+        let mut bulk = row()
+            .key("connectors-write-bulk")
+            .w_full()
+            .center_y()
+            .gap(8.0)
+            .child(spacer())
+            .child(
+                widgets::button(
+                    if all_allowed { "Require approval for all" } else { "Always allow all writes" },
+                    ButtonVariant::GhostMuted,
+                )
+                .disabled(busy || !provider.connected)
+                .on_press(move |s: &mut H, tx: &mut Tx| {
+                    dispatch(
+                        s,
+                        Event::ToggleAllWriteAutoAllow {
+                            provider: provider_id.clone(),
+                            enabled: !all_allowed,
+                        },
+                        tx,
+                    );
+                })
+                .build(&kit(p)),
+            );
+        if all_allowed {
+            bulk = bulk.child(text("All writes run automatically.").font(TINY).color(p.warning));
+        }
+        panel = panel.child(bulk);
     }
     for tool in &provider.write_tools {
-        panel = panel.child(write_tool_row(p, tool));
+        panel = panel.child(write_tool_row::<H>(p, provider, tool, busy));
     }
     panel.key("connectors-provider-detail-card")
 }
@@ -479,7 +510,39 @@ fn read_tool_row<H: ConnectorsHost + 'static>(
         .child(switch)
 }
 
-fn write_tool_row(p: &Pal, tool: &ToolSummary) -> El {
+fn write_tool_row<H: ConnectorsHost + 'static>(
+    p: &Pal,
+    provider: &ProviderSummary,
+    tool: &ToolSummary,
+    busy: bool,
+) -> El {
+    let k = &kit(p);
+    let disabled = busy || !provider.connected;
+    let on = tool.auto_allowed;
+    let provider_id = provider.id.clone();
+    let name = tool.name.clone();
+    let switch = Switch::new(on)
+        .web()
+        .label(format!("Always allow {}", tool.name))
+        .hide_label()
+        .disabled(disabled)
+        .on_toggle_tx({
+            let provider_id = provider_id.clone();
+            let name = name.clone();
+            move |s: &mut H, tx: &mut Tx| {
+                dispatch(
+                    s,
+                    Event::ToggleWriteAutoAllow {
+                        provider: provider_id.clone(),
+                        tool: name.clone(),
+                        enabled: !on,
+                    },
+                    tx,
+                );
+            }
+        })
+        .build(k)
+        .key(format!("connectors-write-switch-{}", tool.name));
     row()
         .key(format!("connectors-write-{}", tool.name))
         .w_full()
@@ -493,10 +556,16 @@ fn write_tool_row(p: &Pal, tool: &ToolSummary) -> El {
                 .shrink()
                 .min_w(0.0)
                 .gap(2.0)
-                .child(text(tool.name.clone()).font(MONO).color(p.muted))
+                .child(text(tool.name.clone()).font(MONO).color(if provider.connected { p.text } else { p.muted }))
                 .child(text(tool.description.clone()).font(SMALL).color(p.faint).wrap().w_full()),
         )
-        .child(text("Asks approval").font(TINY).color(p.warning).shrink())
+        .child(
+            text(if on { "Always allowed" } else { "Asks approval" })
+                .font(TINY)
+                .color(if on { p.warning } else { p.muted })
+                .shrink(),
+        )
+        .child(switch)
 }
 
 mod activity;

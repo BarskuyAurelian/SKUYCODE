@@ -54,6 +54,7 @@ export class SessionDirector {
         if (this._watchdogTimer)
             return;
         this._watchdogTimer = setInterval(() => this._watchdogTick(), WATCHDOG_INTERVAL);
+        this._watchdogTimer.unref?.();
     }
     stopWatchdog() {
         if (this._watchdogTimer) {
